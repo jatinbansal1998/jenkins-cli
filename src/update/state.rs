@@ -2,7 +2,7 @@
 //! chosen channel and the cached version policy. Same file name and format as
 //! 1.x (2-space JSON plus newline, mode 0600), so 1.x and 2.x builds share it.
 
-use std::fs::{self, File};
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, TimeDelta, Utc};
@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use super::version::Channel;
 use crate::error::{CliError, ErrorCode};
-use crate::util::{create_private_dir, lock_flock, write_atomic};
+use crate::util::{FileLock, create_private_dir, lock_flock, write_atomic};
 
 const STATE_FILE_NAME: &str = "update-state.json";
 /// Not `.lock`: 1.x's proper-lockfile leaves a `.lock` directory behind.
@@ -84,7 +84,7 @@ pub fn update_update_state(
     .map_err(failed)
 }
 
-fn lock_exclusive(path: &Path) -> std::io::Result<File> {
+fn lock_exclusive(path: &Path) -> std::io::Result<FileLock> {
     lock_flock(path, true, "another jenkins-cli process holds the lock")
 }
 
