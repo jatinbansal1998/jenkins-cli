@@ -4,9 +4,12 @@ use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use chrono::{DateTime, Utc};
 
 use crate::error::{CliError, ErrorCode};
+use crate::logger::iso;
 
 /// `String.prototype.trim`: strips U+FEFF (BOM), keeps U+0085 (NEL), matching 1.x keychain accounts.
 pub fn js_trim(value: &str) -> &str {
@@ -158,8 +161,28 @@ pub(crate) fn write_atomic(
     Ok(())
 }
 
-const SYNC_LOCK_DELAYS_MS: [u64; 12] = [20, 28, 36, 44, 52, 60, 68, 76, 84, 92, 100, 100];
-const ASYNC_LOCK_DELAYS_MS: [u64; 12] = [20, 40, 80, 100, 100, 100, 100, 100, 100, 100, 100, 100];
+const LOCK_TIMEOUT: Duration = Duration::from_millis(1500);
+const LOCK_MIN_DELAY_MS: u64 = 1;
+const LOCK_MAX_DELAY_MS: u64 = 16;
+
+/// Short, jittered retry delay in `[1ms, cap]` where `cap` grows up to 16 ms.
+/// Keeping waits near the ~1 ms critical section and spreading waiters with
+/// per-process/per-attempt mixing avoids lockstep retries under 20–50+
+/// parallel CLI runs while still failing fast when a lock is held indefinitely.
+fn lock_retry_delay(attempt: u32, remaining: Duration) -> Duration {
+    let cap = (2u64 << attempt.min(3)).min(LOCK_MAX_DELAY_MS);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::from(d.subsec_nanos()));
+    let mut x = (u64::from(std::process::id()) << 32) ^ u64::from(attempt) ^ nanos;
+    x = x.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    x ^= x >> 30;
+    x = x.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x ^= x >> 27;
+    let span = cap - LOCK_MIN_DELAY_MS + 1;
+    let ms = LOCK_MIN_DELAY_MS + (x % span);
+    Duration::from_millis(ms).min(remaining)
+}
 
 fn open_lock_file(path: &Path, private: bool) -> io::Result<File> {
     let file = OpenOptions::new()
@@ -191,16 +214,24 @@ pub(crate) fn lock_flock(
     busy_msg: &'static str,
 ) -> io::Result<FileLock> {
     let file = open_lock_file(path, private)?;
-    for delay in SYNC_LOCK_DELAYS_MS {
+    let deadline = Instant::now() + LOCK_TIMEOUT;
+    let mut attempt = 0u32;
+    loop {
         match file.try_lock() {
             Ok(()) => return Ok(FileLock(file)),
-            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(delay)),
+            Err(TryLockError::WouldBlock) => {
+                let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                    return Err(map_lock_err(TryLockError::WouldBlock, busy_msg));
+                };
+                if remaining.is_zero() {
+                    return Err(map_lock_err(TryLockError::WouldBlock, busy_msg));
+                }
+                std::thread::sleep(lock_retry_delay(attempt, remaining));
+                attempt = attempt.saturating_add(1);
+            }
             Err(TryLockError::Error(e)) => return Err(e),
         }
     }
-    file.try_lock()
-        .map(|()| FileLock(file))
-        .map_err(|e| map_lock_err(e, busy_msg))
 }
 
 pub(crate) async fn lock_flock_async(
@@ -209,18 +240,65 @@ pub(crate) async fn lock_flock_async(
     busy_msg: &'static str,
 ) -> io::Result<FileLock> {
     let file = open_lock_file(path, private)?;
-    for delay in ASYNC_LOCK_DELAYS_MS {
+    let deadline = Instant::now() + LOCK_TIMEOUT;
+    let mut attempt = 0u32;
+    loop {
         match file.try_lock() {
             Ok(()) => return Ok(FileLock(file)),
             Err(TryLockError::WouldBlock) => {
-                tokio::time::sleep(Duration::from_millis(delay)).await;
+                let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                    return Err(map_lock_err(TryLockError::WouldBlock, busy_msg));
+                };
+                if remaining.is_zero() {
+                    return Err(map_lock_err(TryLockError::WouldBlock, busy_msg));
+                }
+                tokio::time::sleep(lock_retry_delay(attempt, remaining)).await;
+                attempt = attempt.saturating_add(1);
             }
             Err(TryLockError::Error(e)) => return Err(e),
         }
     }
-    file.try_lock()
-        .map(|()| FileLock(file))
-        .map_err(|e| map_lock_err(e, busy_msg))
+}
+
+/// Atomically creates a marker file (`create_new`) so only one concurrent
+/// process launches a detached refresh worker. A marker older than `ttl_ms`
+/// (from a worker that died) is removed and retried once. If the marker is
+/// empty/unparseable (for example right after `create_new` before the winner
+/// writes its timestamp), its mtime is checked before treating it as stale.
+pub(crate) fn acquire_refresh_marker(lock_path: &Path, ttl_ms: i64) -> bool {
+    for _ in 0..2 {
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(lock_path)
+        {
+            Ok(mut file) => {
+                let _ = file.write_all(iso(Utc::now()).as_bytes());
+                return true;
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                let fresh = match fs::read_to_string(lock_path)
+                    .ok()
+                    .and_then(|t| DateTime::parse_from_rfc3339(t.trim()).ok())
+                {
+                    Some(started) => {
+                        (Utc::now() - started.with_timezone(&Utc)).num_milliseconds() < ttl_ms
+                    }
+                    None => fs::metadata(lock_path)
+                        .and_then(|m| m.modified())
+                        .is_ok_and(|mtime| {
+                            (Utc::now() - DateTime::<Utc>::from(mtime)).num_milliseconds() < ttl_ms
+                        }),
+                };
+                if fresh {
+                    return false;
+                }
+                let _ = fs::remove_file(lock_path);
+            }
+            Err(_) => return false,
+        }
+    }
+    false
 }
 
 fn map_lock_err(err: TryLockError, busy_msg: &'static str) -> io::Error {
@@ -297,5 +375,52 @@ mod tests {
         drop(held);
         assert!(second.try_lock().is_ok());
         drop(inherited);
+    }
+
+    #[test]
+    fn acquire_refresh_marker_preserves_empty_fresh_marker_and_replaces_stale() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("policy.refreshing");
+        // Empty brand-new marker (e.g. winner between create_new and write_all)
+        // must not be deleted as stale by a concurrent peer; once its mtime
+        // expires (crashed before write_all), it must be reclaimed.
+        {
+            let file = File::create(&marker).unwrap();
+            assert!(!acquire_refresh_marker(&marker, 60_000));
+            file.set_modified(SystemTime::now() - Duration::from_secs(120))
+                .unwrap();
+        }
+        assert!(acquire_refresh_marker(&marker, 60_000));
+        assert!(!acquire_refresh_marker(&marker, 60_000));
+        // An expired RFC 3339 timestamp is treated as stale and replaced.
+        fs::write(&marker, "2000-01-01T00:00:00.000Z").unwrap();
+        assert!(acquire_refresh_marker(&marker, 60_000));
+        assert!(!acquire_refresh_marker(&marker, 60_000));
+    }
+
+    #[tokio::test]
+    async fn lock_flock_async_handles_50_concurrent_writers() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock_path = dir.path().join("state.flock");
+        let counter_path = dir.path().join("counter");
+        fs::write(&counter_path, "0").unwrap();
+
+        let mut tasks = Vec::new();
+        for _ in 0..50 {
+            let lock_path = lock_path.clone();
+            let counter_path = counter_path.clone();
+            tasks.push(tokio::spawn(async move {
+                let _guard = lock_flock_async(&lock_path, false, "locked").await.unwrap();
+                let cur: u32 = fs::read_to_string(&counter_path).unwrap().parse().unwrap();
+                // Yield while holding the lock so sibling tasks hit WouldBlock
+                // on the single-threaded test runtime and exercise retry backoff.
+                tokio::task::yield_now().await;
+                fs::write(&counter_path, (cur + 1).to_string()).unwrap();
+            }));
+        }
+        for task in tasks {
+            task.await.unwrap();
+        }
+        assert_eq!(fs::read_to_string(&counter_path).unwrap(), "50");
     }
 }

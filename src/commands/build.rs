@@ -38,7 +38,7 @@ use crate::prompts::{self, PromptOption, Text, operation_cancelled};
 use crate::session::{OutputMode, Session};
 use crate::targets::{
     UrlFlag, ensure_valid_url, infer_job_non_interactive, load_jobs_non_empty,
-    maybe_refresh_for_git_branch, normalize_controller_target_url, record_repo_recent_for_session,
+    maybe_refresh_for_git_branch, normalize_controller_target_url,
 };
 use crate::watch::follow::FollowTarget;
 use crate::watch::notify::notify_build_complete;
@@ -280,7 +280,6 @@ async fn resolve_build_job(
 ) -> Result<(String, String, bool), CliError> {
     if let Some(url) = normalize_optional_job_url(job_url) {
         ensure_valid_url(&url, "job-url")?;
-        record_repo_recent_for_session(session, &url).await;
         return Ok((url.clone(), url, false));
     }
     let (jobs, freshly_fetched) = load_jobs_non_empty(session).await?;
@@ -303,7 +302,6 @@ async fn resolve_build_job(
             true,
         )
     };
-    record_repo_recent_for_session(session, &selected.url).await;
     Ok((selected.url.clone(), job_display_name(&selected), matched))
 }
 
@@ -758,7 +756,6 @@ async fn resolve_interactive_build_selection(
     let Some(job_url) = normalize_optional_job_url(context.selected_job_url.as_deref()) else {
         return Err(CliError::usage("Job name is required.", vec![]));
     };
-    record_repo_recent_for_session(session, &job_url).await;
     let matched_from_search = provided_url
         .as_deref()
         .is_none_or(|provided| !are_same_job_urls(Some(&job_url), Some(provided)));

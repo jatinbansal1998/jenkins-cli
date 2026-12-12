@@ -555,7 +555,7 @@ async fn remove_branch_choice(context: &mut BuildPreContext, branch: &str) -> Re
 mod tests {
     use super::*;
     use crate::jenkins::models::ParameterType;
-    use crate::jobs::state::record_branch_selection;
+    use crate::jobs::state::record_job_usage;
 
     const JOB: &str = "https://jenkins.example.com/job/api";
 
@@ -611,9 +611,7 @@ mod tests {
     async fn removing_a_cached_branch_drops_it_from_both_lists() {
         let dir = tempfile::tempdir().unwrap();
         let mut ctx = context(dir.path());
-        record_branch_selection(dir.path(), &ctx.jenkins_url, JOB, "feature/a")
-            .await
-            .unwrap();
+        record_job_usage(dir.path(), &ctx.jenkins_url, JOB, Some("feature/a"), None).await;
         ctx.parameter_mode = Some(ParameterMode::Branch);
         ctx.build_mode_prompted = true;
         assert_eq!(ctx.after_discovery(), Step::Go(BuildPreState::BranchSelect));
@@ -740,9 +738,14 @@ mod tests {
     #[tokio::test]
     async fn removing_unicode_case_equivalent_cached_branch_keeps_current_git_branch() {
         let dir = tempfile::tempdir().unwrap();
-        record_branch_selection(dir.path(), "https://jenkins.example.com", JOB, "äfeature")
-            .await
-            .unwrap();
+        record_job_usage(
+            dir.path(),
+            "https://jenkins.example.com",
+            JOB,
+            Some("äfeature"),
+            None,
+        )
+        .await;
         let mut ctx = context(dir.path());
         ctx.git_branch = Some("Äfeature".to_string());
         ctx.build_mode_prompted = true;

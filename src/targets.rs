@@ -327,7 +327,7 @@ pub async fn maybe_refresh_for_git_branch(
 
 /// Records `job_url` in the per-repo recent list when running inside a git
 /// checkout with a remote.
-pub async fn record_repo_recent_for_session(session: &Session, job_url: &str) {
+async fn record_repo_recent_for_session(session: &Session, job_url: &str) {
     if let Some(repo_key) = session.git_context().and_then(GitContext::primary_repo_key) {
         record_repo_recent_job(
             &session.cache_dir,

@@ -14,8 +14,9 @@
 use indexmap::IndexMap;
 
 use crate::error::CliError;
+use crate::git::GitContext;
 use crate::jenkins::models::TriggerBuildResult;
-use crate::jobs::state::{record_branch_selection, record_recent_job};
+use crate::jobs::state::record_job_usage;
 use crate::output::print_ok;
 use crate::session::Session;
 
@@ -46,16 +47,15 @@ pub async fn trigger(
         .map_or(0, |last| last.build_number);
     let result = session.client.trigger_build(job_url, params).await?;
     // The build is already queued; a cache write must not fail it.
-    if let Some(branch) = branch.filter(|branch| !branch.is_empty()) {
-        let _ = record_branch_selection(
-            &session.cache_dir,
-            &session.env.jenkins_url,
-            job_url,
-            branch,
-        )
-        .await;
-    }
-    record_recent_job(&session.cache_dir, &session.env.jenkins_url, job_url).await;
+    let repo_key = session.git_context().and_then(GitContext::primary_repo_key);
+    record_job_usage(
+        &session.cache_dir,
+        &session.env.jenkins_url,
+        job_url,
+        branch,
+        repo_key,
+    )
+    .await;
     Ok(Triggered { result, baseline })
 }
 

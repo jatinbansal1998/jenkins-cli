@@ -4,6 +4,8 @@
 //! every start checks the cached copy, so a command never waits on GitHub.
 
 use std::cmp::Ordering;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use chrono::{TimeDelta, Utc};
@@ -19,11 +21,27 @@ use crate::error::{CliError, ErrorCode};
 use crate::logger::iso;
 use crate::process::spawn_detached;
 use crate::session::{ModeFlags, OutputMode};
+use crate::util::{acquire_refresh_marker, create_private_dir};
 
 /// The hidden command the detached worker runs.
 pub const REFRESH_COMMAND: &str = "refresh-version-policy";
+const REFRESH_MARKER_NAME: &str = "version-policy.refreshing";
+/// A refresh marker older than this belongs to a worker that died.
+const REFRESH_MARKER_TTL_MS: i64 = 60_000;
 const REFRESH_INTERVAL: TimeDelta = TimeDelta::hours(1);
 const FETCH_TIMEOUT: Duration = Duration::from_millis(800);
+
+struct MarkerCleanup(PathBuf);
+
+impl Drop for MarkerCleanup {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+fn refresh_marker_path(config_dir: &Path) -> PathBuf {
+    config_dir.join(REFRESH_MARKER_NAME)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MinimumVersionPolicy {
@@ -89,7 +107,10 @@ pub async fn enforce(
     startup: &StartupFlags,
     state: &UpdateState,
 ) -> Result<(), CliError> {
-    if startup.positionals.first().map(String::as_str) == Some("update") {
+    if matches!(
+        startup.positionals.first().map(String::as_str),
+        Some("update" | REFRESH_COMMAND)
+    ) {
         return Ok(());
     }
     let Some(error) = minimum_version_error(current_version, state, preferred_update_command())
@@ -123,24 +144,44 @@ pub async fn enforce(
     .map_err(|_| error)
 }
 
-pub fn kick_off_refresh(args: &[String], startup: &StartupFlags, state: &UpdateState) {
-    let skip = args
-        .iter()
+fn should_skip_refresh(args: &[String], startup: &StartupFlags) -> bool {
+    args.iter()
         .any(|a| matches!(a.as_str(), "--help" | "-h" | "--version" | "-v"))
-        || startup.positionals.first().map(String::as_str) == Some("help");
-    if !skip
-        && is_due(
+        || matches!(
+            startup.positionals.first().map(String::as_str),
+            Some("help" | REFRESH_COMMAND)
+        )
+}
+
+pub fn kick_off_refresh(
+    config_dir: &Path,
+    args: &[String],
+    startup: &StartupFlags,
+    state: &UpdateState,
+) {
+    if should_skip_refresh(args, startup)
+        || !is_due(
             state.min_allowed_fetched_at.as_deref(),
             Utc::now(),
             REFRESH_INTERVAL,
         )
     {
-        let _ = spawn_detached(&[REFRESH_COMMAND]);
+        return;
+    }
+    let marker = refresh_marker_path(config_dir);
+    if create_private_dir(config_dir).is_err()
+        || !acquire_refresh_marker(&marker, REFRESH_MARKER_TTL_MS)
+    {
+        return;
+    }
+    if spawn_detached(&[REFRESH_COMMAND]).is_err() {
+        let _ = fs::remove_file(&marker);
     }
 }
 
 pub async fn refresh(ctx: &Context, current_version: &str) {
     let config_dir = &ctx.paths.config_dir;
+    let _cleanup = MarkerCleanup(refresh_marker_path(config_dir));
     if !is_due(
         read_update_state(config_dir)
             .min_allowed_fetched_at
@@ -250,5 +291,41 @@ mod tests {
             custom.message,
             "Please update jenkins-cli to continue. (current: 1.1.1, required: v2.0.0, update: jenkins-cli update)"
         );
+    }
+
+    #[test]
+    fn refresh_marker_blocks_duplicate_policy_workers_and_clears_on_drop() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = refresh_marker_path(dir.path());
+        assert!(acquire_refresh_marker(&marker, REFRESH_MARKER_TTL_MS));
+        assert!(
+            !acquire_refresh_marker(&marker, REFRESH_MARKER_TTL_MS),
+            "second concurrent caller must not start another refresh worker"
+        );
+        {
+            let _cleanup = MarkerCleanup(marker.clone());
+            assert!(marker.exists());
+        }
+        assert!(!marker.exists(), "MarkerCleanup must clear the marker");
+        assert!(acquire_refresh_marker(&marker, REFRESH_MARKER_TTL_MS));
+    }
+
+    #[test]
+    fn kick_off_refresh_skips_refresh_command_even_with_leading_flags() {
+        let dir = tempfile::tempdir().unwrap();
+        let args = vec!["--debug".to_string(), REFRESH_COMMAND.to_string()];
+        let startup = StartupFlags::scan(&args);
+        assert!(should_skip_refresh(&args, &startup));
+        kick_off_refresh(dir.path(), &args, &startup, &UpdateState::default());
+        assert!(
+            !refresh_marker_path(dir.path()).exists(),
+            "leading-flag refresh-version-policy must not spawn a duplicate worker"
+        );
+
+        let build_args = vec!["--debug".to_string(), "build".to_string()];
+        assert!(!should_skip_refresh(
+            &build_args,
+            &StartupFlags::scan(&build_args)
+        ));
     }
 }

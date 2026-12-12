@@ -107,7 +107,7 @@ async fn execute(args: &[String], startup: &StartupFlags, ctx: &Context) -> Resu
     output::set_color(ctx.env.color_enabled(startup.no_color, ctx.stdout_is_tty));
 
     let update_state = read_update_state(&ctx.paths.config_dir);
-    policy::kick_off_refresh(args, startup, &update_state);
+    policy::kick_off_refresh(&ctx.paths.config_dir, args, startup, &update_state);
     policy::enforce(ctx, VERSION, args, startup, &update_state).await?;
     let auto_update = async {
         if !auto::should_skip(args, startup) {
