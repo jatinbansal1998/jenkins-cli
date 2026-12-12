@@ -107,7 +107,10 @@ pub async fn enforce(
     startup: &StartupFlags,
     state: &UpdateState,
 ) -> Result<(), CliError> {
-    if startup.positionals.first().map(String::as_str) == Some("update") {
+    if matches!(
+        startup.positionals.first().map(String::as_str),
+        Some("update" | REFRESH_COMMAND)
+    ) {
         return Ok(());
     }
     let Some(error) = minimum_version_error(current_version, state, preferred_update_command())
@@ -141,17 +144,22 @@ pub async fn enforce(
     .map_err(|_| error)
 }
 
+fn should_skip_refresh(args: &[String], startup: &StartupFlags) -> bool {
+    args.iter()
+        .any(|a| matches!(a.as_str(), "--help" | "-h" | "--version" | "-v"))
+        || matches!(
+            startup.positionals.first().map(String::as_str),
+            Some("help" | REFRESH_COMMAND)
+        )
+}
+
 pub fn kick_off_refresh(
     config_dir: &Path,
     args: &[String],
     startup: &StartupFlags,
     state: &UpdateState,
 ) {
-    let skip = args
-        .iter()
-        .any(|a| matches!(a.as_str(), "--help" | "-h" | "--version" | "-v"))
-        || startup.positionals.first().map(String::as_str) == Some("help");
-    if skip
+    if should_skip_refresh(args, startup)
         || !is_due(
             state.min_allowed_fetched_at.as_deref(),
             Utc::now(),
@@ -300,5 +308,24 @@ mod tests {
         }
         assert!(!marker.exists(), "MarkerCleanup must clear the marker");
         assert!(acquire_refresh_marker(&marker, REFRESH_MARKER_TTL_MS));
+    }
+
+    #[test]
+    fn kick_off_refresh_skips_refresh_command_even_with_leading_flags() {
+        let dir = tempfile::tempdir().unwrap();
+        let args = vec!["--debug".to_string(), REFRESH_COMMAND.to_string()];
+        let startup = StartupFlags::scan(&args);
+        assert!(should_skip_refresh(&args, &startup));
+        kick_off_refresh(dir.path(), &args, &startup, &UpdateState::default());
+        assert!(
+            !refresh_marker_path(dir.path()).exists(),
+            "leading-flag refresh-version-policy must not spawn a duplicate worker"
+        );
+
+        let build_args = vec!["--debug".to_string(), "build".to_string()];
+        assert!(!should_skip_refresh(
+            &build_args,
+            &StartupFlags::scan(&build_args)
+        ));
     }
 }

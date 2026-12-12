@@ -382,8 +382,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let marker = dir.path().join("policy.refreshing");
         // Empty brand-new marker (e.g. winner between create_new and write_all)
-        // must not be deleted as stale by a concurrent peer.
-        File::create(&marker).unwrap();
+        // must not be deleted as stale by a concurrent peer; once its mtime
+        // expires (crashed before write_all), it must be reclaimed.
+        {
+            let file = File::create(&marker).unwrap();
+            assert!(!acquire_refresh_marker(&marker, 60_000));
+            file.set_modified(SystemTime::now() - Duration::from_secs(120))
+                .unwrap();
+        }
+        assert!(acquire_refresh_marker(&marker, 60_000));
         assert!(!acquire_refresh_marker(&marker, 60_000));
         // An expired RFC 3339 timestamp is treated as stale and replaced.
         fs::write(&marker, "2000-01-01T00:00:00.000Z").unwrap();
@@ -405,6 +412,9 @@ mod tests {
             tasks.push(tokio::spawn(async move {
                 let _guard = lock_flock_async(&lock_path, false, "locked").await.unwrap();
                 let cur: u32 = fs::read_to_string(&counter_path).unwrap().parse().unwrap();
+                // Yield while holding the lock so sibling tasks hit WouldBlock
+                // on the single-threaded test runtime and exercise retry backoff.
+                tokio::task::yield_now().await;
                 fs::write(&counter_path, (cur + 1).to_string()).unwrap();
             }));
         }
