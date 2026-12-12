@@ -413,8 +413,7 @@ mod tests {
     fn a_held_lock_blocks_others() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("x.flock");
-        let first = fs::File::create(&path).unwrap();
-        first.try_lock().unwrap();
+        let first = crate::util::lock_flock(&path, false, "locked").unwrap();
         let second = fs::OpenOptions::new().write(true).open(&path).unwrap();
         assert!(matches!(
             second.try_lock(),

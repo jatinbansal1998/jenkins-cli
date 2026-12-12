@@ -173,17 +173,33 @@ fn open_lock_file(path: &Path, private: bool) -> io::Result<File> {
     Ok(file)
 }
 
-pub(crate) fn lock_flock(path: &Path, private: bool, busy_msg: &'static str) -> io::Result<File> {
+/// RAII guard for an exclusive `flock` lock. Explicitly calls `unlock()` on
+/// drop instead of relying on `close(fd)`, because on Unix a sibling thread's
+/// concurrent `fork()` briefly duplicates the fd into the child until `exec()`,
+/// keeping the open file description—and its lock—alive past `close(fd)`.
+pub(crate) struct FileLock(File);
+
+impl Drop for FileLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+pub(crate) fn lock_flock(
+    path: &Path,
+    private: bool,
+    busy_msg: &'static str,
+) -> io::Result<FileLock> {
     let file = open_lock_file(path, private)?;
     for delay in SYNC_LOCK_DELAYS_MS {
         match file.try_lock() {
-            Ok(()) => return Ok(file),
+            Ok(()) => return Ok(FileLock(file)),
             Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(delay)),
             Err(TryLockError::Error(e)) => return Err(e),
         }
     }
     file.try_lock()
-        .map(|()| file)
+        .map(|()| FileLock(file))
         .map_err(|e| map_lock_err(e, busy_msg))
 }
 
@@ -191,11 +207,11 @@ pub(crate) async fn lock_flock_async(
     path: &Path,
     private: bool,
     busy_msg: &'static str,
-) -> io::Result<File> {
+) -> io::Result<FileLock> {
     let file = open_lock_file(path, private)?;
     for delay in ASYNC_LOCK_DELAYS_MS {
         match file.try_lock() {
-            Ok(()) => return Ok(file),
+            Ok(()) => return Ok(FileLock(file)),
             Err(TryLockError::WouldBlock) => {
                 tokio::time::sleep(Duration::from_millis(delay)).await;
             }
@@ -203,7 +219,7 @@ pub(crate) async fn lock_flock_async(
         }
     }
     file.try_lock()
-        .map(|()| file)
+        .map(|()| FileLock(file))
         .map_err(|e| map_lock_err(e, busy_msg))
 }
 
@@ -265,5 +281,21 @@ mod tests {
             normalize_url("not a url").unwrap_err().message,
             "Invalid JENKINS_URL."
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn file_lock_drop_unlocks_even_with_cloned_fd() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.flock");
+        let held = lock_flock(&path, false, "locked").unwrap();
+        // Mirrors a sibling thread's fork() duplicating the fd before exec()
+        // closes O_CLOEXEC descriptors: both fds share one open file description.
+        let inherited = held.0.try_clone().unwrap();
+        let second = OpenOptions::new().write(true).open(&path).unwrap();
+        assert!(matches!(second.try_lock(), Err(TryLockError::WouldBlock)));
+        drop(held);
+        assert!(second.try_lock().is_ok());
+        drop(inherited);
     }
 }
