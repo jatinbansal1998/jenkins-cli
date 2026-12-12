@@ -200,18 +200,54 @@ pub fn preferred_jobs(cache_dir: &Path, jenkins_url: &str, jobs: &[JenkinsJob]) 
     result
 }
 
-pub async fn record_recent_job(cache_dir: &Path, jenkins_url: &str, job_url: &str) {
+/// Records recent job, optional branch selection, and optional per-repo recent
+/// job in a single locked read-modify-write, skipping disk I/O when unchanged.
+pub async fn record_job_usage(
+    cache_dir: &Path,
+    jenkins_url: &str,
+    job_url: &str,
+    branch: Option<&str>,
+    repo_key: Option<&str>,
+) {
     let job_url = normalize_job_url(job_url);
     if job_url.is_empty() {
         return;
     }
+    let branch = branch.map(str::trim).filter(|b| !b.is_empty());
+    let branch_key = branch.and_then(|_| job_url_key(Some(&job_url)));
+    let repo_key = repo_key.map(str::trim).filter(|k| !k.is_empty());
+
     let _ = update_job_state(cache_dir, jenkins_url, |mut state| {
-        prepend_unique(&mut state.recent_jobs, job_url, MAX_RECENT_JOBS, |e| {
-            job_url_key(Some(e))
-        })
-        .then_some(state)
+        let mut changed = prepend_unique(
+            &mut state.recent_jobs,
+            job_url.clone(),
+            MAX_RECENT_JOBS,
+            |e| job_url_key(Some(e)),
+        );
+        if let (Some(key), Some(branch)) = (branch_key, branch) {
+            let list = state.branches.entry(key).or_default();
+            if prepend_unique(list, branch.to_string(), MAX_BRANCHES_PER_JOB, |e| {
+                Some(e.to_lowercase())
+            }) {
+                changed = true;
+            }
+        }
+        if let Some(repo_key) = repo_key {
+            let list = state
+                .repo_recent_jobs
+                .entry(repo_key.to_string())
+                .or_default();
+            if prepend_unique(list, job_url, MAX_RECENT_JOBS, |e| job_url_key(Some(e))) {
+                changed = true;
+            }
+        }
+        changed.then_some(state)
     })
     .await;
+}
+
+pub async fn record_recent_job(cache_dir: &Path, jenkins_url: &str, job_url: &str) {
+    record_job_usage(cache_dir, jenkins_url, job_url, None, None).await;
 }
 
 pub fn repo_recent_jobs(cache_dir: &Path, jenkins_url: &str, repo_keys: &[&str]) -> Vec<String> {
@@ -282,26 +318,6 @@ pub fn cached_branches(cache_dir: &Path, jenkins_url: &str, job_url: &str) -> Ve
     let mut entries = cached_branch_history(cache_dir, jenkins_url, job_url);
     entries.extend(DEFAULT_BRANCHES.iter().map(|b| (*b).to_string()));
     dedupe_case_insensitive(&entries)
-}
-
-pub async fn record_branch_selection(
-    cache_dir: &Path,
-    jenkins_url: &str,
-    job_url: &str,
-    branch: &str,
-) -> Result<(), CliError> {
-    let branch = branch.trim().to_string();
-    let Some(key) = job_url_key(Some(job_url)).filter(|_| !branch.is_empty()) else {
-        return Ok(());
-    };
-    update_job_state(cache_dir, jenkins_url, |mut state| {
-        let list = state.branches.entry(key).or_default();
-        prepend_unique(list, branch, MAX_BRANCHES_PER_JOB, |e| {
-            Some(e.to_lowercase())
-        })
-        .then_some(state)
-    })
-    .await
 }
 
 pub async fn remove_cached_branch(
@@ -387,13 +403,21 @@ mod tests {
         let url = "https://ci";
         record_recent_job(dir.path(), url, "https://ci/job/a/").await;
         record_recent_job(dir.path(), url, "https://ci/job/b").await;
-        record_recent_job(dir.path(), url, "https://CI/job/A").await;
-        record_branch_selection(dir.path(), url, "https://ci/job/a", "feature")
-            .await
-            .unwrap();
+        record_job_usage(
+            dir.path(),
+            url,
+            "https://CI/job/A",
+            Some("feature"),
+            Some("github.com/acme/app"),
+        )
+        .await;
         record_known_stage_total(dir.path(), url, None, Some("https://ci/job/a/7/"), 4).await;
         let state = read_job_state(dir.path(), url);
         assert_eq!(state.recent_jobs, ["https://CI/job/A", "https://ci/job/b"]);
+        assert_eq!(
+            repo_recent_jobs(dir.path(), url, &["github.com/acme/app"]),
+            ["https://CI/job/A"]
+        );
         assert_eq!(
             cached_branches(dir.path(), url, "https://ci/job/a/"),
             ["feature", "development", "staging", "master"]
@@ -442,5 +466,33 @@ mod tests {
             repo_recent_jobs(dir.path(), url, &["github.com/acme/app"]),
             ["https://CI/job/A", "https://ci/job/b"]
         );
+    }
+
+    #[tokio::test]
+    async fn record_job_usage_skips_disk_write_when_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let url = "https://ci";
+        record_job_usage(
+            dir.path(),
+            url,
+            "https://ci/job/a",
+            Some("feature"),
+            Some("github.com/acme/app"),
+        )
+        .await;
+        let path = job_state_path(dir.path(), url);
+        // Append a trailing newline that `write_json_file` never emits; if the
+        // repeat call rewrote the file, the sentinel newline would disappear.
+        let sentinel = format!("{}\n", fs::read_to_string(&path).unwrap());
+        fs::write(&path, &sentinel).unwrap();
+        record_job_usage(
+            dir.path(),
+            url,
+            "https://ci/job/a/",
+            Some("feature"),
+            Some("github.com/acme/app"),
+        )
+        .await;
+        assert_eq!(fs::read_to_string(&path).unwrap(), sentinel);
     }
 }
