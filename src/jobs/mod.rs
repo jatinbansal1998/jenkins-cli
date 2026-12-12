@@ -9,7 +9,6 @@ pub mod state;
 
 use std::collections::HashMap;
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
@@ -24,7 +23,7 @@ use crate::jenkins::urls::{job_url_key, normalize_optional_job_url};
 use crate::logger::iso;
 use crate::output;
 use crate::process::spawn_detached_with_stdin;
-use crate::util::write_atomic;
+use crate::util::{acquire_refresh_marker, write_atomic};
 
 /// Each cached job carries its last build's `building` and `result`, so a
 /// longer TTL shows finished builds as running for that long.
@@ -331,32 +330,7 @@ fn schedule_background_refresh(
 /// Create-exclusive, so only one command starts a worker. A marker older
 /// than ten minutes is from a worker that died and is replaced.
 fn acquire_refresh_lock(lock_path: &Path) -> bool {
-    for _ in 0..2 {
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(lock_path)
-        {
-            Ok(mut file) => {
-                let _ = file.write_all(iso(Utc::now()).as_bytes());
-                return true;
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                let fresh = fs::read_to_string(lock_path).ok().is_some_and(|t| {
-                    DateTime::parse_from_rfc3339(t.trim()).is_ok_and(|started| {
-                        (Utc::now() - started.with_timezone(&Utc)).num_milliseconds()
-                            < REFRESH_LOCK_TTL_MS
-                    })
-                });
-                if fresh {
-                    return false;
-                }
-                let _ = fs::remove_file(lock_path);
-            }
-            Err(_) => return false,
-        }
-    }
-    false
+    acquire_refresh_marker(lock_path, REFRESH_LOCK_TTL_MS)
 }
 
 pub fn clear_refresh_lock(cache_dir: &Path, jenkins_url: &str) {
