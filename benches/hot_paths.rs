@@ -160,19 +160,26 @@ fn build_timestamped_log(lines: usize) -> String {
     out
 }
 
+const GIT_ENV_OVERRIDES: [&str; 10] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_CEILING_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_CONFIG",
+    "GIT_CONFIG_GLOBAL",
+    "GIT_CONFIG_SYSTEM",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+];
+
 fn setup_temp_git_repo(root: &Path) {
-    const GIT_ENV_OVERRIDES: [&str; 10] = [
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_CEILING_DIRECTORIES",
-        "GIT_COMMON_DIR",
-        "GIT_INDEX_FILE",
-        "GIT_CONFIG",
-        "GIT_CONFIG_GLOBAL",
-        "GIT_CONFIG_SYSTEM",
-        "GIT_CONFIG_PARAMETERS",
-        "GIT_CONFIG_COUNT",
-    ];
+    for var in GIT_ENV_OVERRIDES {
+        assert!(
+            std::env::var_os(var).is_none(),
+            "Unset {var} before running the hot_paths benchmark so git detection measures the temp fixture."
+        );
+    }
     let run = |args: &[&str]| {
         let mut cmd = Command::new("git");
         cmd.args(args)

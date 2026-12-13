@@ -349,11 +349,9 @@ fn parse_git_config_fast(text: &str) -> Option<ParsedGitConfig> {
         if let Some(header) = line.strip_prefix('[') {
             let inner = parse_section_header(header)?;
             let lower = inner.to_ascii_lowercase();
-            if lower == "include"
-                || lower.starts_with("include ")
+            if is_section_prefix(&lower, "include")
                 || lower.starts_with("includeif")
-                || lower.starts_with("url ")
-                || lower.starts_with("url.")
+                || is_section_prefix(&lower, "url")
             {
                 return None;
             }

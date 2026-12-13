@@ -151,7 +151,9 @@ function isValidIsoTimestamp(value: unknown): value is string {
     return false;
   }
   // Reject rolled-over impossible calendar dates such as 2026-02-30.
-  const date = new Date(Date.UTC(year, month - 1, day));
+  // Use setUTCFullYear so years 0000-0099 are not shifted to 1900-1999.
+  const date = new Date(0);
+  date.setUTCFullYear(year, month - 1, day);
   return (
     date.getUTCFullYear() === year &&
     date.getUTCMonth() === month - 1 &&
