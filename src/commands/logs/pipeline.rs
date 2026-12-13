@@ -197,6 +197,7 @@ impl PipelineLogResolver {
             .collect()
             .await;
 
+        let mut seen_ids: HashSet<String> = graph.iter().map(|entry| entry.id.clone()).collect();
         for (&i, detail) in stage_indexes.iter().zip(details) {
             let Some(detail) = detail? else {
                 continue;
@@ -221,7 +222,7 @@ impl PipelineLogResolver {
             }
             let stage_name = graph[i].name.clone();
             for node in detail.stage_flow_nodes.as_deref().unwrap_or_default() {
-                add_node_recursively(graph, node, &stage_id, &stage_name);
+                add_node_recursively(graph, &mut seen_ids, node, &stage_id, &stage_name);
             }
         }
 
@@ -375,6 +376,7 @@ fn graph_node_from_api(node: &ApiPipelineNode, stage: Option<(&str, &str)>) -> G
 
 fn add_node_recursively(
     graph: &mut Vec<GraphNode>,
+    seen_ids: &mut HashSet<String>,
     node: &ApiPipelineNode,
     stage_id: &str,
     stage_name: &str,
@@ -383,11 +385,11 @@ fn add_node_recursively(
     if id.is_empty() {
         return;
     }
-    if !graph.iter().any(|entry| entry.id == id) {
+    if seen_ids.insert(id.to_string()) {
         graph.push(graph_node_from_api(node, Some((stage_id, stage_name))));
     }
     for child in node.stage_flow_nodes.as_deref().unwrap_or_default() {
-        add_node_recursively(graph, child, stage_id, stage_name);
+        add_node_recursively(graph, seen_ids, child, stage_id, stage_name);
     }
 }
 

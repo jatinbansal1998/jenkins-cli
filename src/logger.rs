@@ -22,6 +22,7 @@ pub struct Logger {
     dir: PathBuf,
     version: String,
     debug: AtomicBool,
+    wrote: AtomicBool,
     secrets: Mutex<Vec<String>>,
 }
 
@@ -31,6 +32,7 @@ impl Logger {
             dir,
             version: version.to_string(),
             debug: AtomicBool::new(false),
+            wrote: AtomicBool::new(false),
             secrets: Mutex::new(Vec::new()),
         }
     }
@@ -119,7 +121,17 @@ impl Logger {
         let path = self
             .dir
             .join(format!("{kind}-{}.log", now.format("%Y-%m-%d")));
-        open_private_append(&path)?.write_all(self.redact(payload).as_bytes())
+        open_private_append(&path)?.write_all(self.redact(payload).as_bytes())?;
+        self.wrote.store(true, Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// Prunes expired logs only when this process actually appended a log file,
+    /// avoiding a directory scan on every clean command exit.
+    pub fn prune_old_logs_if_written(&self, now: DateTime<Utc>) {
+        if self.wrote.swap(false, Ordering::Relaxed) {
+            self.prune_old_logs(now);
+        }
     }
 
     pub fn prune_old_logs(&self, now: DateTime<Utc>) {
@@ -244,6 +256,21 @@ mod tests {
             left,
             ["api-2026-12-04.log", "error-2026-12-03.log", "notes.log"]
         );
+    }
+
+    #[test]
+    fn lazy_prune_only_scans_after_a_log_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let stale = dir.path().join("api-2026-12-01.log");
+        fs::write(&stale, "old").unwrap();
+        let logger = Logger::new(dir.path().to_path_buf(), "1");
+        let now = at(2026, 12, 10, 12);
+        logger.prune_old_logs_if_written(now);
+        assert!(stale.exists());
+        logger.set_debug(true);
+        logger.log_api(&["REQUEST GET /".to_string()], now);
+        logger.prune_old_logs_if_written(now);
+        assert!(!stale.exists());
     }
 
     #[cfg(unix)]

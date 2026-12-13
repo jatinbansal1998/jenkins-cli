@@ -214,36 +214,54 @@ impl JenkinsClient {
         &self,
         items: Vec<ApiJob>,
     ) -> Result<Vec<(ApiJob, bool)>, CliError> {
-        let mut stack: Vec<(ApiJob, bool)> = items.into_iter().rev().map(|i| (i, false)).collect();
         let mut leaves = Vec::new();
-        while let Some((item, parent_mb)) = stack.pop() {
-            if !item
-                .class
-                .as_deref()
-                .is_some_and(|c| FOLDER_CLASSES.contains(&c))
-            {
-                leaves.push((item, parent_mb));
-                continue;
-            }
-            let is_mb = item.class.as_deref() == Some(MULTIBRANCH_CLASS);
-            let children = if let Some(c) = item.jobs {
-                c
-            } else if let Some(folder_url) = &item.url {
-                let url = tree_url(folder_url, &format!("jobs[{}]", self.folder_tree()));
-                let name = item
-                    .full_name
+        let mut current: Vec<(ApiJob, bool)> = items.into_iter().map(|i| (i, false)).collect();
+        while !current.is_empty() {
+            let mut to_fetch = Vec::new();
+            let mut stack: Vec<(ApiJob, bool)> = current.into_iter().rev().collect();
+            while let Some((item, parent_mb)) = stack.pop() {
+                if !item
+                    .class
                     .as_deref()
-                    .or(item.name.as_deref())
-                    .unwrap_or(folder_url);
-                let data: ApiJob = self
-                    .http
-                    .get_json(&url, &format!("list jobs in folder {name}"))
-                    .await?;
-                data.jobs.unwrap_or_default()
-            } else {
-                continue;
-            };
-            stack.extend(children.into_iter().rev().map(|c| (c, is_mb)));
+                    .is_some_and(|c| FOLDER_CLASSES.contains(&c))
+                {
+                    leaves.push((item, parent_mb));
+                    continue;
+                }
+                let is_mb = item.class.as_deref() == Some(MULTIBRANCH_CLASS);
+                if let Some(children) = item.jobs {
+                    stack.extend(children.into_iter().rev().map(|c| (c, is_mb)));
+                } else if let Some(folder_url) = item.url {
+                    let name = item
+                        .full_name
+                        .or(item.name)
+                        .unwrap_or_else(|| folder_url.clone());
+                    to_fetch.push((folder_url, name, is_mb));
+                }
+            }
+            if to_fetch.is_empty() {
+                break;
+            }
+            let tree = format!("jobs[{}]", self.folder_tree());
+            let fetched: Vec<Result<(Vec<ApiJob>, bool), CliError>> = stream::iter(to_fetch)
+                .map(|(folder_url, name, is_mb)| {
+                    let url = tree_url(&folder_url, &tree);
+                    async move {
+                        let data: ApiJob = self
+                            .http
+                            .get_json(&url, &format!("list jobs in folder {name}"))
+                            .await?;
+                        Ok((data.jobs.unwrap_or_default(), is_mb))
+                    }
+                })
+                .buffered(JENKINS_READ_LIMIT)
+                .collect()
+                .await;
+            current = Vec::new();
+            for batch in fetched {
+                let (children, is_mb) = batch?;
+                current.extend(children.into_iter().map(|c| (c, is_mb)));
+            }
         }
         Ok(leaves)
     }
@@ -435,6 +453,25 @@ impl JenkinsClient {
         Ok(normalize_job_parameter_definitions(&data))
     }
 
+    /// Minimal build status (`number`, `building`, `result`) without fetching
+    /// `actions`, `wfapi/describe` stages, or queue wait times.
+    pub async fn get_build_log_status(&self, build_url: &str) -> Result<BuildStatus, CliError> {
+        let data: ApiBuild = self
+            .http
+            .get_json(
+                &tree_url(build_url, "number,building,result"),
+                "fetch build status",
+            )
+            .await?;
+        Ok(BuildStatus {
+            build_number: data.number,
+            build_url: Some(build_url.to_string()),
+            building: data.building.unwrap_or(false),
+            result: data.result.flatten(),
+            ..BuildStatus::default()
+        })
+    }
+
     pub async fn get_build_status(&self, build_url: &str) -> Result<BuildStatus, CliError> {
         let known = lock_mutex(&self.started_builds).get(build_url).cloned();
         let fields = if known.is_some() {
@@ -574,19 +611,22 @@ impl JenkinsClient {
         let payload: serde_json::Map<String, serde_json::Value> = self
             .http
             .get_json(
-                &tree_url(job_url, &format!("{name}[number]")),
+                &tree_url(job_url, &format!("{name}[number,result]")),
                 &format!("fetch {name}"),
             )
             .await?;
-        let number = payload
-            .get(name)
-            .and_then(|b| b.get("number"))
-            .and_then(|n| n.as_i64());
+        let entry = payload.get(name);
+        let number = entry.and_then(|b| b.get("number")).and_then(|n| n.as_i64());
+        let result = entry
+            .and_then(|b| b.get("result"))
+            .and_then(|r| r.as_str())
+            .map(str::to_string);
         Ok(number
             .filter(|&n| n > 0)
             .map(|build_number| BuildReference {
                 build_url: build_url_for(job_url, build_number),
                 build_number,
+                result,
             }))
     }
 
@@ -635,10 +675,20 @@ impl JenkinsClient {
         let body = resp.bytes().await.map_err(|e| {
             invalid_json_error(ctx).caused_by_detail(format!("reqwest::Error: {}", error_chain(&e)))
         })?;
-        serde_json::from_slice::<serde::de::IgnoredAny>(&body).map_err(|e| {
-            invalid_json_error(ctx).caused_by_detail(format!("serde_json::Error: {e}"))
-        })?;
-        let payload = parse_build_changes(&body)?;
+        let payload = match serde_json::from_slice::<ApiBuildChangesResponse>(&body) {
+            Ok(payload) => payload,
+            Err(e) if e.is_syntax() || e.is_eof() => {
+                return Err(
+                    invalid_json_error(ctx).caused_by_detail(format!("serde_json::Error: {e}"))
+                );
+            }
+            Err(_) => {
+                serde_json::from_slice::<serde::de::IgnoredAny>(&body).map_err(|e| {
+                    invalid_json_error(ctx).caused_by_detail(format!("serde_json::Error: {e}"))
+                })?;
+                return Err(parse_build_changes(&body).unwrap_err());
+            }
+        };
         let mut report = normalize_build_changes(&payload, build_url, include_paths);
         let revisions = extract_git_revisions(payload.actions.as_ref());
         if cut_before_head(&report.change_sets, &revisions, limit) {

@@ -7,7 +7,6 @@ pub mod pipeline;
 use std::collections::VecDeque;
 
 use chrono::Utc;
-use fancy_regex::Regex;
 use indexmap::IndexMap;
 
 use super::build_selector;
@@ -17,7 +16,7 @@ use crate::context::Context;
 use crate::error::{CliError, EXIT_INTERRUPTED, ErrorCode};
 use crate::interrupt::CancelSignal;
 use crate::jenkins::client::{HistoryDetail, HistoryWindow, JenkinsClient};
-use crate::jenkins::models::{BuildStatus, ConsoleChunk};
+use crate::jenkins::models::{BuildStatus, ConsoleChunk, LastBuildSummary};
 use crate::output::{
     JsonLogEvent, JsonLogIdentity, emit_json_log_event, print_hint, print_warning, write_stdout,
 };
@@ -28,9 +27,10 @@ use crate::util::parse_duration_ms;
 use crate::watch::JenkinsOutage;
 use crate::watch::follow::{BuildFollower, FollowEvent, FollowTarget};
 use filters::{
-    count_complete_lines, filter_timestamped_log, is_since_duration, parse_since_cutoff,
-    parse_tail, parse_timestamp_response, split_log_slices, strip_line_ending, tail_log_lines,
-    timestamp_capability_error, transform_log_line,
+    count_complete_lines, filter_timestamped_log, is_since_duration, iter_log_lines,
+    parse_since_cutoff, parse_tail, parse_timestamp_response, split_log_slices,
+    strip_concealed_metadata, strip_line_ending, tail_log_lines, timestamp_capability_error,
+    transform_log_body,
 };
 use pipeline::{
     PipelineLogIdentity, PipelineLogResolver, PipelineLogSelection, PipelineLogSelector,
@@ -42,6 +42,39 @@ const INTERACTIVE_HISTORY_LIMIT: u64 = 10;
 pub const MIN_CHUNK_INTERVAL_MS: u64 = 200;
 const TAIL_WINDOW_BYTES: u64 = 64 * 1024;
 
+/// Linear-time `regex::Regex` for standard patterns, falling back to
+/// `fancy_regex::Regex` only when lookaround or backreferences are used.
+#[derive(Clone)]
+enum GrepMatcher {
+    Fast(regex::Regex),
+    Fancy(fancy_regex::Regex),
+}
+
+impl GrepMatcher {
+    fn new(pattern: &str) -> Result<Self, CliError> {
+        if let Ok(re) = regex::Regex::new(pattern) {
+            return Ok(Self::Fast(re));
+        }
+        fancy_regex::Regex::new(pattern)
+            .map(Self::Fancy)
+            .map_err(|e| {
+                CliError::usage(
+                    format!("Invalid --grep regular expression \"{pattern}\"."),
+                    e.to_string(),
+                )
+            })
+    }
+
+    fn is_match(&self, text: &str) -> bool {
+        match self {
+            Self::Fast(re) => re.is_match(text),
+            // An error means the backtracking limit was hit; the line counts as
+            // a non-match rather than failing.
+            Self::Fancy(re) => re.is_match(text).unwrap_or(false),
+        }
+    }
+}
+
 #[derive(Default)]
 struct Effective {
     follow: bool,
@@ -51,8 +84,14 @@ struct Effective {
     plain: bool,
     strip_notes: bool,
     no_timestamps: bool,
-    grep: Option<Regex>,
+    grep: Option<GrepMatcher>,
     context: usize,
+}
+
+struct ResolvedLogTarget {
+    build_url: String,
+    job_label: String,
+    known_summary: Option<LastBuildSummary>,
 }
 
 pub async fn run(ctx: &Context, global: &GlobalArgs, args: &LogsArgs) -> Result<u8, CliError> {
@@ -75,12 +114,24 @@ pub async fn run_with(ctx: &Context, session: &Session, args: &LogsArgs) -> Resu
         ));
     }
 
-    let Some((build_url, job_label)) =
-        resolve_log_target(session, args, interactive, poll_ms).await?
-    else {
+    let Some(target) = resolve_log_target(session, args, interactive, poll_ms).await? else {
         return Ok(0);
     };
-    let status = session.client.get_build_status(&build_url).await?;
+    let build_url = target.build_url;
+    let job_label = target.job_label;
+    let mut status = if effective.pipeline.is_some() {
+        session.client.get_build_status(&build_url).await?
+    } else if let Some(summary) = target.known_summary {
+        BuildStatus {
+            build_number: Some(summary.build_number),
+            build_url: Some(summary.build_url),
+            building: summary.building,
+            result: summary.result,
+            ..BuildStatus::default()
+        }
+    } else {
+        session.client.get_build_log_status(&build_url).await?
+    };
     if interactive {
         let explicit = effective.tail.is_some()
             || effective.since.is_some()
@@ -90,6 +141,9 @@ pub async fn run_with(ctx: &Context, session: &Session, args: &LogsArgs) -> Resu
             || effective.grep.is_some();
         if !explicit && !choose_log_view(session, &build_url, &mut effective).await? {
             return Ok(0);
+        }
+        if effective.pipeline.is_some() && status.stages.is_none() {
+            status = session.client.get_build_status(&build_url).await?;
         }
         if status.building && args.follow.is_none() {
             match prompts::confirm(
@@ -133,7 +187,7 @@ pub async fn follow_build(
         } => (build_url, format!("{job_label} #{build_number}")),
         _ => (build_url.to_string(), build_url.to_string()),
     };
-    let status = session.client.get_build_status(&build_url).await?;
+    let status = session.client.get_build_log_status(&build_url).await?;
     let effective = Effective {
         follow: true,
         strip_notes: !ctx.stdout_is_tty,
@@ -247,18 +301,7 @@ fn validate_options(ctx: &Context, args: &LogsArgs, jsonl: bool) -> Result<Effec
             "Use a duration like 30m or an ISO-8601 timestamp.",
         ));
     }
-    let grep = args
-        .grep
-        .as_deref()
-        .map(|p| {
-            Regex::new(p).map_err(|e| {
-                CliError::usage(
-                    format!("Invalid --grep regular expression \"{p}\"."),
-                    e.to_string(),
-                )
-            })
-        })
-        .transpose()?;
+    let grep = args.grep.as_deref().map(GrepMatcher::new).transpose()?;
     let context = match args.context {
         None => 0,
         Some(c) if c.fract() != 0.0 || !(0.0..=9_007_199_254_740_991.0).contains(&c) => {
@@ -366,7 +409,7 @@ async fn resolve_log_target(
     args: &LogsArgs,
     interactive: bool,
     poll_ms: u64,
-) -> Result<Option<(String, String)>, CliError> {
+) -> Result<Option<ResolvedLogTarget>, CliError> {
     let mut selector = build_selector(
         &args.job,
         args.build.build.as_deref(),
@@ -380,10 +423,18 @@ async fn resolve_log_target(
             job_label,
             build_number,
             ..
-        } => Ok(Some((build_url, format!("{job_label} #{build_number}")))),
+        } => Ok(Some(ResolvedLogTarget {
+            build_url,
+            job_label: format!("{job_label} #{build_number}"),
+            known_summary: None,
+        })),
         ResolvedTarget::Queue { queue_url, .. } => {
             let build_url = wait_for_queued_build(session, &queue_url, poll_ms).await?;
-            Ok(Some((build_url.clone(), build_url)))
+            Ok(Some(ResolvedLogTarget {
+                job_label: build_url.clone(),
+                build_url,
+                known_summary: None,
+            }))
         }
         ResolvedTarget::Job(target) => {
             let no_builds = || {
@@ -394,10 +445,22 @@ async fn resolve_log_target(
                 )
             };
             if interactive {
-                return pick_build(session, &target.job_url, &target.job_label, no_builds).await;
+                return Ok(
+                    pick_build(session, &target.job_url, &target.job_label, no_builds)
+                        .await?
+                        .map(|(build_url, job_label)| ResolvedLogTarget {
+                            build_url,
+                            job_label,
+                            known_summary: None,
+                        }),
+                );
             }
             match session.client.get_last_build(&target.job_url).await? {
-                Some(last) => Ok(Some((last.build_url, target.job_label))),
+                Some(last) => Ok(Some(ResolvedLogTarget {
+                    build_url: last.build_url.clone(),
+                    job_label: target.job_label,
+                    known_summary: Some(last),
+                })),
                 None => Err(no_builds()),
             }
         }
@@ -539,7 +602,18 @@ async fn stream_whole_build_logs(
     );
 
     let snapshot = if let Some(since) = &effective.since {
-        Some(read_since_snapshot(client, build_url, since, initial.building, cancel).await?)
+        let need_offset = effective.follow || output.jsonl;
+        Some(
+            read_since_snapshot(
+                client,
+                build_url,
+                since,
+                initial.building,
+                need_offset,
+                cancel,
+            )
+            .await?,
+        )
     } else if let Some(tail) = effective.tail {
         Some(read_tail_snapshot(client, build_url, tail, output, cancel).await?)
     } else {
@@ -568,7 +642,7 @@ async fn stream_whole_build_logs(
         let streamed =
             read_available_chunks(client, &source, offset, cancel, &mut |chunk, start| {
                 output.chunk(ChunkEvent {
-                    text: chunk.text.clone(),
+                    text: chunk.text,
                     offset: start,
                     next_offset: chunk.next_start,
                     more: chunk.has_more,
@@ -591,7 +665,7 @@ async fn stream_whole_build_logs(
             }
             let attempt: Result<Option<bool>, CliError> = async {
                 if !log_open {
-                    let status = client.get_build_status(build_url).await?;
+                    let status = client.get_build_log_status(build_url).await?;
                     if !status.building {
                         if let Some(msg) = outage.recovered() {
                             print_warning(&msg);
@@ -607,14 +681,15 @@ async fn stream_whole_build_logs(
                 }
                 let streamed =
                     read_available_chunks(client, &source, offset, cancel, &mut |chunk, start| {
+                        let next_start = chunk.next_start;
                         output.chunk(ChunkEvent {
-                            text: chunk.text.clone(),
+                            text: chunk.text,
                             offset: start,
-                            next_offset: chunk.next_start,
+                            next_offset: next_start,
                             more: true,
                             identity: None,
                         });
-                        offset = chunk.next_start;
+                        offset = next_start;
                     })
                     .await?;
                 if streamed.cancelled {
@@ -644,7 +719,11 @@ async fn stream_whole_build_logs(
         }
     }
 
-    let status = client.get_build_status(build_url).await?;
+    let status = if initial.building && output.jsonl {
+        client.get_build_log_status(build_url).await?
+    } else {
+        initial
+    };
     output.complete(
         status.build_url.as_deref().unwrap_or(build_url),
         offset,
@@ -832,14 +911,14 @@ async fn stream_pipeline_logs(
 fn emit_pipeline_text(
     output: &mut LogOutput,
     emitted_bytes: &mut u64,
-    text: &str,
+    text: String,
     more: bool,
     identity: &PipelineLogIdentity,
 ) {
     let start = *emitted_bytes;
     *emitted_bytes += text.len() as u64;
     output.chunk(ChunkEvent {
-        text: text.to_string(),
+        text,
         offset: start,
         next_offset: *emitted_bytes,
         more,
@@ -858,11 +937,12 @@ async fn stream_pipeline_source(
 ) -> Result<bool, CliError> {
     let identity = state.source.identity.clone();
     if let Some(text) = state.source.complete_text.clone() {
+        let len = text.len() as u64;
         if !state.complete_emitted && !text.is_empty() {
-            emit_pipeline_text(output, emitted_bytes, &text, more, &identity);
+            emit_pipeline_text(output, emitted_bytes, text, more, &identity);
         }
         state.complete_emitted = true;
-        state.offset = text.len() as u64;
+        state.offset = len;
         return Ok(false);
     }
     if state.drained {
@@ -873,8 +953,9 @@ async fn stream_pipeline_source(
     // A read that fails later resumes after the output emitted so far.
     let mut resume_offset = state.offset;
     let streamed = read_available_chunks(client, &source, state.offset, cancel, &mut |chunk, _| {
-        emit_pipeline_text(output, emitted_bytes, &chunk.text, more, &identity);
-        resume_offset = chunk.next_start;
+        let next_start = chunk.next_start;
+        emit_pipeline_text(output, emitted_bytes, chunk.text, more, &identity);
+        resume_offset = next_start;
     })
     .await;
     state.offset = resume_offset;
@@ -1003,6 +1084,7 @@ async fn read_since_snapshot(
     build_url: &str,
     since: &str,
     building: bool,
+    need_offset: bool,
     cancel: &CancelSignal,
 ) -> Result<Snapshot, CliError> {
     let (log, now, timestamps) = if building {
@@ -1017,7 +1099,7 @@ async fn read_since_snapshot(
             client.get_console_timestamps(build_url, Some(complete_lines), false, true),
         )?;
         (log, now, timestamps)
-    } else {
+    } else if need_offset {
         let (now, timestamps, size) = tokio::try_join!(
             controller_now(client, build_url, since),
             client.get_console_timestamps(build_url, None, false, true),
@@ -1026,6 +1108,19 @@ async fn read_since_snapshot(
         let log = Snapshot {
             text: String::new(),
             offset: size,
+            has_more: false,
+            cancelled: false,
+            skipped_bytes: 0,
+        };
+        (log, now, timestamps)
+    } else {
+        let (now, timestamps) = tokio::try_join!(
+            controller_now(client, build_url, since),
+            client.get_console_timestamps(build_url, None, false, true),
+        )?;
+        let log = Snapshot {
+            text: String::new(),
+            offset: 0,
             has_more: false,
             cancelled: false,
             skipped_bytes: 0,
@@ -1053,7 +1148,11 @@ async fn read_snapshot(
 ) -> Result<Snapshot, CliError> {
     let mut text = String::new();
     let read = read_available_chunks(client, source, start, cancel, &mut |chunk, _| {
-        text.push_str(&chunk.text);
+        if text.is_empty() {
+            text = chunk.text;
+        } else {
+            text.push_str(&chunk.text);
+        }
     })
     .await?;
     Ok(Snapshot {
@@ -1078,7 +1177,7 @@ async fn read_available_chunks(
     source: &LogSource,
     offset: u64,
     cancel: &CancelSignal,
-    on_chunk: &mut dyn FnMut(&ConsoleChunk, u64),
+    on_chunk: &mut dyn FnMut(ConsoleChunk, u64),
 ) -> Result<ChunkRead, CliError> {
     let mut offset = offset;
     loop {
@@ -1091,14 +1190,17 @@ async fn read_available_chunks(
         }
         let start = offset;
         let chunk = fetch_chunk(client, source, offset).await?;
-        if !chunk.text.is_empty() {
-            on_chunk(&chunk, start);
+        let next_start = chunk.next_start;
+        let has_more = chunk.has_more;
+        let is_empty = chunk.text.is_empty();
+        if !is_empty {
+            on_chunk(chunk, start);
         }
-        offset = chunk.next_start;
-        if !chunk.has_more || (offset <= start && chunk.text.is_empty()) {
+        offset = next_start;
+        if !has_more || (offset <= start && is_empty) {
             return Ok(ChunkRead {
                 offset,
-                has_more: chunk.has_more,
+                has_more,
                 cancelled: false,
             });
         }
@@ -1144,7 +1246,7 @@ impl LogOutput {
             partials: IndexMap::new(),
             before: VecDeque::new(),
             after: 0,
-            pending: Vec::new(),
+            pending: String::new(),
         });
         LogOutput { jsonl, filter }
     }
@@ -1286,14 +1388,14 @@ struct LineFilter {
     plain: bool,
     strip_notes: bool,
     no_timestamps: bool,
-    grep: Option<Regex>,
+    grep: Option<GrepMatcher>,
     context: usize,
     /// Per node: the line still being written, the offset it starts at,
     /// and the chunk it ended.
     partials: IndexMap<String, (String, u64, ChunkEvent)>,
     before: VecDeque<String>,
     after: usize,
-    pending: Vec<String>,
+    pending: String,
 }
 
 impl LineFilter {
@@ -1307,33 +1409,92 @@ impl LineFilter {
             .as_ref()
             .map(|identity| identity.node_id.clone())
             .unwrap_or_default();
-        let (mut text, offset) = match self.partials.shift_remove(&key) {
-            Some((line, start, _)) => (line, start),
-            None => (String::new(), event.offset),
+        let (text, offset) = match self.partials.shift_remove(&key) {
+            Some((mut line, start, _)) => {
+                line.push_str(&event.text);
+                (line, start)
+            }
+            None => (event.text, event.offset),
         };
-        text.push_str(&event.text);
-        let lines = split_log_slices(&text);
-        let last = lines.len().saturating_sub(1);
+        let template = ChunkEvent {
+            text: String::new(),
+            offset,
+            next_offset: event.next_offset,
+            more: event.more,
+            identity: event.identity,
+        };
+        // Fast path for the default piped mode (`strip_notes` only): strip
+        // concealed Jenkins metadata in one scan over the complete lines without
+        // per-line splitting or regex calls, preserving exact partial-line/offset
+        // boundaries.
+        if !self.plain && !self.no_timestamps && self.grep.is_none() {
+            return match text.rfind('\n') {
+                Some(pos) if pos + 1 == text.len() => {
+                    let cleaned = match strip_concealed_metadata(&text) {
+                        std::borrow::Cow::Borrowed(_) => text,
+                        std::borrow::Cow::Owned(s) => s,
+                    };
+                    Some(ChunkEvent {
+                        text: cleaned,
+                        ..template
+                    })
+                }
+                Some(pos) => {
+                    let tail = &text[pos + 1..];
+                    let partial_bytes = tail.len() as u64;
+                    let start = template.next_offset.saturating_sub(partial_bytes);
+                    self.partials
+                        .insert(key, (tail.to_string(), start, template.clone()));
+                    let complete_slice = &text[..pos + 1];
+                    let cleaned = match strip_concealed_metadata(complete_slice) {
+                        std::borrow::Cow::Borrowed(_) => {
+                            let mut complete = text;
+                            complete.truncate(pos + 1);
+                            complete
+                        }
+                        std::borrow::Cow::Owned(s) => s,
+                    };
+                    Some(ChunkEvent {
+                        text: cleaned,
+                        next_offset: template.next_offset.saturating_sub(partial_bytes),
+                        ..template
+                    })
+                }
+                None => {
+                    if !text.is_empty() {
+                        self.partials.insert(key, (text, offset, template));
+                    }
+                    None
+                }
+            };
+        }
+
         let mut partial_bytes = 0;
-        for (index, line) in lines.into_iter().enumerate() {
-            if index < last || line.ends_with('\n') {
+        if self.grep.is_none() {
+            self.pending.reserve(text.len());
+        }
+        let mut lines = iter_log_lines(&text).peekable();
+        let mut first = true;
+        while let Some(line) = lines.next() {
+            let is_last = lines.peek().is_none();
+            if !is_last || line.ends_with('\n') {
                 self.process_line(line);
             } else {
                 partial_bytes = line.len() as u64;
-                let start = if index == 0 {
+                let start = if first {
                     offset
                 } else {
-                    event.next_offset.saturating_sub(partial_bytes)
+                    template.next_offset.saturating_sub(partial_bytes)
                 };
                 self.partials
-                    .insert(key.clone(), (line.to_string(), start, event.clone()));
+                    .insert(key.clone(), (line.to_string(), start, template.clone()));
             }
+            first = false;
         }
-        let next_offset = event.next_offset.saturating_sub(partial_bytes);
+        let next_offset = template.next_offset.saturating_sub(partial_bytes);
         self.take_pending(ChunkEvent {
-            offset,
             next_offset,
-            ..event
+            ..template
         })
     }
 
@@ -1369,44 +1530,45 @@ impl LineFilter {
     }
 
     fn take_pending(&mut self, template: ChunkEvent) -> Option<ChunkEvent> {
-        let pending = std::mem::take(&mut self.pending);
-        if pending.is_empty() {
+        let text = std::mem::take(&mut self.pending);
+        if text.is_empty() {
             return None;
         }
-        Some(ChunkEvent {
-            text: pending.concat(),
-            ..template
-        })
+        Some(ChunkEvent { text, ..template })
     }
 
     fn process_line(&mut self, line: &str) {
-        let Some(transformed) =
-            transform_log_line(line, self.plain, self.strip_notes, self.no_timestamps)
+        let body = strip_line_ending(line);
+        let ending = &line[body.len()..];
+        let Some(out) = transform_log_body(body, self.plain, self.strip_notes, self.no_timestamps)
         else {
             return;
         };
         let Some(grep) = &self.grep else {
-            self.pending.push(transformed);
+            self.pending.push_str(&out);
+            self.pending.push_str(ending);
             return;
         };
-        // An error means the backtracking limit was hit; the line counts as a
-        // non-match rather than failing.
-        if grep
-            .is_match(strip_line_ending(&transformed))
-            .unwrap_or(false)
-        {
-            self.pending.extend(self.before.drain(..));
-            self.pending.push(transformed);
+        if grep.is_match(&out) {
+            for ctx_line in self.before.drain(..) {
+                self.pending.push_str(&ctx_line);
+            }
+            self.pending.push_str(&out);
+            self.pending.push_str(ending);
             self.after = self.context;
             return;
         }
         if self.after > 0 {
-            self.pending.push(transformed);
+            self.pending.push_str(&out);
+            self.pending.push_str(ending);
             self.after -= 1;
             return;
         }
         if self.context > 0 {
-            self.before.push_back(transformed);
+            let mut saved = String::with_capacity(out.len() + ending.len());
+            saved.push_str(&out);
+            saved.push_str(ending);
+            self.before.push_back(saved);
             if self.before.len() > self.context {
                 self.before.pop_front();
             }
@@ -1423,12 +1585,12 @@ mod tests {
             plain: false,
             strip_notes: false,
             no_timestamps: false,
-            grep: Some(Regex::new(grep).unwrap()),
+            grep: Some(GrepMatcher::new(grep).unwrap()),
             context,
             partials: IndexMap::new(),
             before: VecDeque::new(),
             after: 0,
-            pending: Vec::new(),
+            pending: String::new(),
         }
     }
 

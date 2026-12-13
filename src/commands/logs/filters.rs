@@ -18,21 +18,45 @@ pub struct FilteredLog {
     pub skipped_bytes: u64,
 }
 
-static CONCEALED_JENKINS_METADATA: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\x1b\[8mha:/{4}.*?\x1b\[0m").unwrap());
-static LOG_TIMESTAMP_PREFIX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"^\[(?:\d{4}-\d{2}-\d{2}T)?\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?\] {0,2}",
-    )
-    .unwrap()
-});
 static ANSI: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]").unwrap()
 });
-static TIMESTAMPED_LINE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}(?:Z|[+-]\d{2}:\d{2}))  (.*)$")
-        .unwrap()
-});
+
+const CONCEALED_PREFIX: &str = "\x1b[8mha:////";
+const CONCEALED_SUFFIX: &str = "\x1b[0m";
+
+/// Strips Jenkins concealed console-note metadata (`\x1b[8mha:////...\x1b[0m`
+/// within a single line) without invoking the regex engine.
+pub fn strip_concealed_metadata<'a>(input: &'a str) -> Cow<'a, str> {
+    let Some(first) = input.find(CONCEALED_PREFIX) else {
+        return Cow::Borrowed(input);
+    };
+    let mut out = String::with_capacity(input.len());
+    let mut pos = 0usize;
+    let mut search_from = first;
+    while let Some(rel) = input[search_from..].find(CONCEALED_PREFIX) {
+        let start = search_from + rel;
+        let payload_start = start + CONCEALED_PREFIX.len();
+        let rest = &input[payload_start..];
+        let line_end = rest
+            .as_bytes()
+            .iter()
+            .position(|&b| b == b'\n' || b == b'\r')
+            .unwrap_or(rest.len());
+        if let Some(end_rel) = rest[..line_end].find(CONCEALED_SUFFIX) {
+            out.push_str(&input[pos..start]);
+            pos = payload_start + end_rel + CONCEALED_SUFFIX.len();
+            search_from = pos;
+        } else {
+            search_from = payload_start;
+        }
+    }
+    if pos == 0 {
+        return Cow::Borrowed(input);
+    }
+    out.push_str(&input[pos..]);
+    Cow::Owned(out)
+}
 
 fn parse_since_duration_ms(input: &str) -> Option<i64> {
     let split = input.bytes().position(|b| !b.is_ascii_digit())?;
@@ -93,23 +117,233 @@ pub fn parse_js_date(input: &str) -> Option<i64> {
         .map(|t| t.and_utc().timestamp_millis())
 }
 
+fn parse_2_digits(b: &[u8], i: usize) -> Option<i64> {
+    let d0 = b[i].wrapping_sub(b'0');
+    let d1 = b[i + 1].wrapping_sub(b'0');
+    (d0 <= 9 && d1 <= 9).then_some((d0 as i64) * 10 + (d1 as i64))
+}
+
+fn parse_3_digits(b: &[u8], i: usize) -> Option<i64> {
+    let d0 = b[i].wrapping_sub(b'0');
+    let d1 = b[i + 1].wrapping_sub(b'0');
+    let d2 = b[i + 2].wrapping_sub(b'0');
+    (d0 <= 9 && d1 <= 9 && d2 <= 9).then_some((d0 as i64) * 100 + (d1 as i64) * 10 + (d2 as i64))
+}
+
+fn parse_4_digits(b: &[u8], i: usize) -> Option<i64> {
+    Some(parse_2_digits(b, i)? * 100 + parse_2_digits(b, i + 2)?)
+}
+
+fn days_in_month(year: i64, month: i64) -> i64 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 0,
+    }
+}
+
+/// Days since 1970-01-01 using Howard Hinnant's civil-from-days formula.
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let y = year - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let m = if month > 2 { month - 3 } else { month + 9 };
+    let doy = (153 * m + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// Matches Jenkins Timestamper lines:
+/// `YYYY-MM-DDTHH:MM:SS.mmm(Z|[+-]HH:MM)  <body>`
+/// Returns `Some((timestamp_str, rest))` when the line has the expected syntax.
+fn split_timestamped_line(body: &str) -> Option<(&str, &str)> {
+    let b = body.as_bytes();
+    if b.len() < 26 {
+        return None;
+    }
+    if b[4] != b'-'
+        || b[7] != b'-'
+        || b[10] != b'T'
+        || b[13] != b':'
+        || b[16] != b':'
+        || b[19] != b'.'
+    {
+        return None;
+    }
+    if !b[0..4].iter().all(u8::is_ascii_digit)
+        || !b[5..7].iter().all(u8::is_ascii_digit)
+        || !b[8..10].iter().all(u8::is_ascii_digit)
+        || !b[11..13].iter().all(u8::is_ascii_digit)
+        || !b[14..16].iter().all(u8::is_ascii_digit)
+        || !b[17..19].iter().all(u8::is_ascii_digit)
+        || !b[20..23].iter().all(u8::is_ascii_digit)
+    {
+        return None;
+    }
+    let tz_end = match b[23] {
+        b'Z' => 24,
+        b'+' | b'-'
+            if b.len() >= 31
+                && b[26] == b':'
+                && b[24..26].iter().all(u8::is_ascii_digit)
+                && b[27..29].iter().all(u8::is_ascii_digit) =>
+        {
+            29
+        }
+        _ => return None,
+    };
+    if b.get(tz_end) != Some(&b' ') || b.get(tz_end + 1) != Some(&b' ') {
+        return None;
+    }
+    Some((&body[..tz_end], &body[tz_end + 2..]))
+}
+
+/// Fast-path epoch milliseconds for a validated `YYYY-MM-DDTHH:MM:SS.mmm(Z|[+-]HH:MM)`.
+fn parse_fixed_rfc3339_ms(ts: &str) -> Option<i64> {
+    let b = ts.as_bytes();
+    let year = parse_4_digits(b, 0)?;
+    let month = parse_2_digits(b, 5)?;
+    let day = parse_2_digits(b, 8)?;
+    let hour = parse_2_digits(b, 11)?;
+    let min = parse_2_digits(b, 14)?;
+    let sec = parse_2_digits(b, 17)?;
+    let ms = parse_3_digits(b, 20)?;
+    if !(1..=12).contains(&month)
+        || day < 1
+        || day > days_in_month(year, month)
+        || hour > 23
+        || min > 59
+        || sec > 59
+    {
+        return parse_js_date(ts);
+    }
+    let offset_secs = if b[23] == b'Z' {
+        0
+    } else {
+        let tz_h = parse_2_digits(b, 24)?;
+        let tz_m = parse_2_digits(b, 27)?;
+        if tz_h > 23 || tz_m > 59 {
+            return parse_js_date(ts);
+        }
+        let secs = tz_h * 3600 + tz_m * 60;
+        if b[23] == b'-' { -secs } else { secs }
+    };
+    let days = days_from_civil(year, month, day);
+    let total_secs = days * 86_400 + hour * 3_600 + min * 60 + sec - offset_secs;
+    Some(total_secs * 1_000 + ms)
+}
+
+/// Byte length of a leading Jenkins log timestamp bracket prefix matching
+/// `^\[(?:\d{4}-\d{2}-\d{2}T)?\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?\] {0,2}`.
+fn log_timestamp_prefix_len(s: &str) -> usize {
+    let b = s.as_bytes();
+    if b.first() != Some(&b'[') {
+        return 0;
+    }
+    let mut i = 1;
+    // Optional YYYY-MM-DDT
+    if b.len() >= i + 11
+        && b[i + 4] == b'-'
+        && b[i + 7] == b'-'
+        && b[i + 10] == b'T'
+        && b[i..i + 4].iter().all(u8::is_ascii_digit)
+        && b[i + 5..i + 7].iter().all(u8::is_ascii_digit)
+        && b[i + 8..i + 10].iter().all(u8::is_ascii_digit)
+    {
+        i += 11;
+    }
+    // Required HH:MM:SS
+    if b.len() < i + 8
+        || b[i + 2] != b':'
+        || b[i + 5] != b':'
+        || !b[i..i + 2].iter().all(u8::is_ascii_digit)
+        || !b[i + 3..i + 5].iter().all(u8::is_ascii_digit)
+        || !b[i + 6..i + 8].iter().all(u8::is_ascii_digit)
+    {
+        return 0;
+    }
+    i += 8;
+    // Optional .\d+
+    if b.get(i) == Some(&b'.') {
+        let start = i + 1;
+        let mut end = start;
+        while end < b.len() && b[end].is_ascii_digit() {
+            end += 1;
+        }
+        if end == start {
+            return 0;
+        }
+        i = end;
+    }
+    // Optional Z or [+-]HH:MM
+    if b.get(i) == Some(&b'Z') {
+        i += 1;
+    } else if matches!(b.get(i), Some(b'+' | b'-')) {
+        if b.len() < i + 6
+            || b[i + 3] != b':'
+            || !b[i + 1..i + 3].iter().all(u8::is_ascii_digit)
+            || !b[i + 4..i + 6].iter().all(u8::is_ascii_digit)
+        {
+            return 0;
+        }
+        i += 6;
+    }
+    if b.get(i) != Some(&b']') {
+        return 0;
+    }
+    i += 1;
+    // Up to 2 trailing spaces
+    for _ in 0..2 {
+        if b.get(i) == Some(&b' ') {
+            i += 1;
+        } else {
+            break;
+        }
+    }
+    i
+}
+
 pub fn filter_timestamped_log(text: &str, cutoff_ms: i64) -> Result<FilteredLog, CliError> {
-    let mut output = String::new();
-    let mut timestamp_count = 0;
-    for line in split_log_slices(text) {
-        let body = strip_line_ending(line);
-        let ending = &line[body.len()..];
-        let Some(captures) = TIMESTAMPED_LINE.captures(body) else {
+    let mut output = String::with_capacity(text.len());
+    let mut timestamp_count = 0usize;
+    let bytes = text.as_bytes();
+    let (mut start, mut i) = (0, 0);
+    while start < bytes.len() {
+        while i < bytes.len() && bytes[i] != b'\n' && bytes[i] != b'\r' {
+            i += 1;
+        }
+        let body = &text[start..i];
+        let end = if i < bytes.len() {
+            if bytes[i] == b'\r' && bytes.get(i + 1) == Some(&b'\n') {
+                i + 2
+            } else {
+                i + 1
+            }
+        } else {
+            i
+        };
+        let ending = &text[i..end];
+        start = end;
+        i = end;
+
+        let Some((ts_str, content)) = split_timestamped_line(body) else {
             continue;
         };
         timestamp_count += 1;
-        let timestamp = parse_js_date(&captures[1]).ok_or_else(|| {
+        let timestamp = parse_fixed_rfc3339_ms(ts_str).ok_or_else(|| {
             timestamp_capability_error(
                 "Jenkins returned timestamp metadata in an unsupported format.",
             )
         })?;
         if timestamp >= cutoff_ms {
-            output.push_str(&captures[2]);
+            output.push_str(content);
             output.push_str(if ending.is_empty() { "\n" } else { ending });
         }
     }
@@ -153,35 +387,52 @@ pub fn tail_log_lines(text: &str, count: usize) -> FilteredLog {
     }
 }
 
+/// Zero-allocation iterator over lines, keeping each line's ending (`\r\n`, `\n`, `\r`).
+pub struct LogLines<'a> {
+    text: &'a str,
+    pos: usize,
+}
+
+impl<'a> Iterator for LogLines<'a> {
+    type Item = &'a str;
+
+    fn next(&mut self) -> Option<&'a str> {
+        let bytes = self.text.as_bytes();
+        if self.pos >= bytes.len() {
+            return None;
+        }
+        let start = self.pos;
+        let mut i = start;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'\n' => {
+                    self.pos = i + 1;
+                    return Some(&self.text[start..=i]);
+                }
+                b'\r' => {
+                    let end = if bytes.get(i + 1) == Some(&b'\n') {
+                        i + 1
+                    } else {
+                        i
+                    };
+                    self.pos = end + 1;
+                    return Some(&self.text[start..=end]);
+                }
+                _ => i += 1,
+            }
+        }
+        self.pos = bytes.len();
+        Some(&self.text[start..])
+    }
+}
+
+pub fn iter_log_lines(text: &str) -> LogLines<'_> {
+    LogLines { text, pos: 0 }
+}
+
 /// Zero-allocation line splitting keeping each line's ending (`\r\n`, `\n`, `\r`).
 pub fn split_log_slices(text: &str) -> Vec<&str> {
-    let bytes = text.as_bytes();
-    let mut lines = Vec::new();
-    let (mut start, mut i) = (0, 0);
-    while i < bytes.len() {
-        match bytes[i] {
-            b'\n' => {
-                lines.push(&text[start..=i]);
-                start = i + 1;
-            }
-            b'\r' => {
-                let end = if bytes.get(i + 1) == Some(&b'\n') {
-                    i + 1
-                } else {
-                    i
-                };
-                lines.push(&text[start..=end]);
-                i = end;
-                start = end + 1;
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    if start < bytes.len() {
-        lines.push(&text[start..]);
-    }
-    lines
+    iter_log_lines(text).collect()
 }
 
 #[cfg(test)]
@@ -199,6 +450,55 @@ pub fn strip_line_ending(line: &str) -> &str {
         .unwrap_or(line)
 }
 
+pub fn transform_log_body<'a>(
+    body: &'a str,
+    plain: bool,
+    strip_notes: bool,
+    no_timestamps: bool,
+) -> Option<Cow<'a, str>> {
+    // Concealed metadata must be stripped before ANSI, while ESC[8m...ESC[0m is intact.
+    let mut out: Cow<'a, str> = if plain || strip_notes {
+        strip_concealed_metadata(body)
+    } else {
+        Cow::Borrowed(body)
+    };
+    if plain {
+        if out.as_bytes().contains(&0x1b)
+            && let Cow::Owned(s) = ANSI.replace_all(&out, "")
+        {
+            out = Cow::Owned(s);
+        }
+        let prefix_len = log_timestamp_prefix_len(&out);
+        if out[prefix_len..]
+            .strip_prefix("[Pipeline]")
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+        {
+            return None;
+        }
+        if no_timestamps && prefix_len > 0 {
+            out = match out {
+                Cow::Borrowed(s) => Cow::Borrowed(&s[prefix_len..]),
+                Cow::Owned(mut s) => {
+                    s.drain(..prefix_len);
+                    Cow::Owned(s)
+                }
+            };
+        }
+    } else if no_timestamps {
+        let prefix_len = log_timestamp_prefix_len(&out);
+        if prefix_len > 0 {
+            out = match out {
+                Cow::Borrowed(s) => Cow::Borrowed(&s[prefix_len..]),
+                Cow::Owned(mut s) => {
+                    s.drain(..prefix_len);
+                    Cow::Owned(s)
+                }
+            };
+        }
+    }
+    Some(out)
+}
+
 pub fn transform_log_line(
     line: &str,
     plain: bool,
@@ -207,31 +507,11 @@ pub fn transform_log_line(
 ) -> Option<String> {
     let body = strip_line_ending(line);
     let ending = &line[body.len()..];
-    let mut out: Cow<'_, str> = Cow::Borrowed(body);
-    // Concealed metadata must be stripped before ANSI, while ESC[8m...ESC[0m is intact.
-    if (plain || strip_notes)
-        && let Cow::Owned(s) = CONCEALED_JENKINS_METADATA.replace_all(&out, "")
-    {
-        out = Cow::Owned(s);
-    }
-    if plain {
-        if let Cow::Owned(s) = ANSI.replace_all(&out, "") {
-            out = Cow::Owned(s);
-        }
-        let no_ts = LOG_TIMESTAMP_PREFIX.replace(&out, "");
-        if no_ts
-            .strip_prefix("[Pipeline]")
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
-        {
-            return None;
-        }
-        if no_timestamps {
-            out = Cow::Owned(no_ts.into_owned());
-        }
-    } else if no_timestamps && let Cow::Owned(s) = LOG_TIMESTAMP_PREFIX.replace(&out, "") {
-        out = Cow::Owned(s);
-    }
-    Some(format!("{out}{ending}"))
+    let out = transform_log_body(body, plain, strip_notes, no_timestamps)?;
+    let mut result = String::with_capacity(out.len() + ending.len());
+    result.push_str(&out);
+    result.push_str(ending);
+    Some(result)
 }
 
 pub fn parse_timestamp_response(value: Option<&str>) -> Option<i64> {
@@ -319,5 +599,52 @@ mod tests {
         ] {
             assert_eq!(parse_js_date(input), Some(expected), "{input}");
         }
+    }
+
+    #[test]
+    fn fast_rfc3339_and_prefix_parsers_match_chrono_and_edge_cases() {
+        for ts in [
+            "1970-01-01T00:00:00.000Z",
+            "1999-12-31T23:59:59.999Z",
+            "2000-02-29T12:34:56.789Z",
+            "2024-02-29T00:00:00.001+05:30",
+            "2026-08-01T12:00:00.500-07:00",
+            "2100-03-01T01:02:03.004Z",
+        ] {
+            let expected = DateTime::parse_from_rfc3339(ts).unwrap().timestamp_millis();
+            assert_eq!(parse_fixed_rfc3339_ms(ts), Some(expected), "{ts}");
+        }
+        // Invalid calendar dates must be rejected rather than silently wrapped.
+        assert_eq!(parse_fixed_rfc3339_ms("2025-02-29T00:00:00.000Z"), None);
+        assert_eq!(parse_fixed_rfc3339_ms("2100-02-29T00:00:00.000Z"), None);
+        assert_eq!(
+            filter_timestamped_log("2025-02-29T00:00:00.000Z  bad\n", 0)
+                .unwrap_err()
+                .code,
+            ErrorCode::TimestampMetadataUnavailable
+        );
+
+        assert_eq!(log_timestamp_prefix_len("[12:34:56] hi"), 11);
+        assert_eq!(
+            log_timestamp_prefix_len("[2026-08-01T12:34:56.123Z]  hi"),
+            28
+        );
+        assert_eq!(
+            log_timestamp_prefix_len("[2026-08-01T12:34:56+05:30] hi"),
+            28
+        );
+        assert_eq!(log_timestamp_prefix_len("[Pipeline] sh"), 0);
+        assert_eq!(log_timestamp_prefix_len("[12:34:56.] bad"), 0);
+
+        assert!(matches!(
+            strip_concealed_metadata("plain line\n"),
+            Cow::Borrowed(_)
+        ));
+        assert_eq!(
+            strip_concealed_metadata(
+                "\u{1b}[8mha:////AAA\u{1b}[0mhello\n\u{1b}[8mha:////unclosed\n\u{1b}[0mnext\n"
+            ),
+            "hello\n\u{1b}[8mha:////unclosed\n\u{1b}[0mnext\n"
+        );
     }
 }

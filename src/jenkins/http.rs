@@ -7,7 +7,7 @@
 //! [`WriteKind`] has no default: every POST names which kind it is.
 
 use std::path::PathBuf;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::Duration;
 
 use base64::Engine;
@@ -134,8 +134,12 @@ pub struct Http {
     transport_retries: u32,
     use_crumb: bool,
     crumb: Mutex<Option<Crumb>>,
-    follow: reqwest::Client,
-    manual: reqwest::Client,
+    extra_ca_files: Vec<PathBuf>,
+    extra_certs: OnceLock<Vec<reqwest::Certificate>>,
+    // Built lazily on first request per redirect mode so cached commands never
+    // load the OS CA bundle, and single-mode HTTP commands load it once.
+    follow: OnceLock<reqwest::Client>,
+    manual: OnceLock<reqwest::Client>,
     logger: Arc<Logger>,
 }
 
@@ -165,7 +169,6 @@ pub struct SendRequest {
 
 impl Http {
     pub fn new(options: HttpOptions) -> Result<Http, CliError> {
-        let certs = load_extra_certificates(&options.extra_ca_files);
         Ok(Http {
             base_url: options.base_url,
             user: options.user,
@@ -179,10 +182,33 @@ impl Http {
                 }),
             use_crumb: options.use_crumb,
             crumb: Mutex::new(None),
-            follow: build_client(reqwest::redirect::Policy::limited(20), &certs)?,
-            manual: build_client(reqwest::redirect::Policy::none(), &certs)?,
+            extra_ca_files: options.extra_ca_files,
+            extra_certs: OnceLock::new(),
+            follow: OnceLock::new(),
+            manual: OnceLock::new(),
             logger: options.logger,
         })
+    }
+
+    fn extra_certs(&self) -> &[reqwest::Certificate] {
+        self.extra_certs
+            .get_or_init(|| load_extra_certificates(&self.extra_ca_files))
+    }
+
+    fn client(&self, redirects: Redirects) -> Result<&reqwest::Client, CliError> {
+        let slot = match redirects {
+            Redirects::Follow => &self.follow,
+            Redirects::Manual => &self.manual,
+        };
+        if let Some(client) = slot.get() {
+            return Ok(client);
+        }
+        let policy = match redirects {
+            Redirects::Follow => reqwest::redirect::Policy::limited(20),
+            Redirects::Manual => reqwest::redirect::Policy::none(),
+        };
+        let built = build_client(policy, self.extra_certs())?;
+        Ok(slot.get_or_init(|| built))
     }
 
     pub fn base_url(&self) -> &str {
@@ -233,10 +259,7 @@ impl Http {
         let mut retries_left = req.retries;
         loop {
             self.log_request(&req.method, &req.url, &req.headers, req.body.is_some());
-            let client = match req.redirects {
-                Redirects::Follow => &self.follow,
-                Redirects::Manual => &self.manual,
-            };
+            let client = self.client(req.redirects)?;
             let mut builder = client.request(req.method.clone(), &req.url);
             for (k, v) in &req.headers {
                 builder = builder.header(k.as_str(), v.as_str());

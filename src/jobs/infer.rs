@@ -13,7 +13,7 @@ use crate::jenkins::models::JenkinsJob;
 use crate::jenkins::urls::{
     canonical_job_url, decode_uri_component, job_url_key, normalize_job_url,
 };
-use crate::jobs::fuzzy::{MIN_SCORE, best_job_score, job_display_name};
+use crate::jobs::fuzzy::{MIN_SCORE, best_job_score, job_display_name, job_display_name_ref};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MatchStrength {
@@ -244,7 +244,7 @@ pub fn rank_for_git(
     scored.sort_by(|a, b| {
         (a.1, Reverse(a.3), !a.2, a.4.unwrap_or(usize::MAX))
             .cmp(&(b.1, Reverse(b.3), !b.2, b.4.unwrap_or(usize::MAX)))
-            .then_with(|| locale_compare(&job_display_name(a.0), &job_display_name(b.0)))
+            .then_with(|| locale_compare(job_display_name_ref(a.0), job_display_name_ref(b.0)))
     });
 
     let has_multibranch_parent = scored.iter().any(|s| s.0.multibranch == Some(true));

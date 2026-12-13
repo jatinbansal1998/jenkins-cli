@@ -16,53 +16,26 @@ How to read this file:
 
 ## Performance
 
-### Job list
-
-- [ ] **P13. Folders deeper than `folderDepth` are fetched one at a time.**
-  - Today: `collect_folder_items` (`src/jenkins/client.rs`) awaits each
-    unexpanded folder's request inside a loop.
-  - Why it matters: deep folder trees on a slow controller take the sum of
-    all latencies during `list --refresh`.
-  - Do: gather the unexpanded folders at each level and fetch them with
-    capped concurrency (`JENKINS_READ_LIMIT`).
-
-### Logs
-
-- [ ] **P19. Pipeline node insertion scans the graph linearly.**
-  - Today: `add_node_recursively` (`src/commands/logs/pipeline.rs`) runs
-    `graph.iter().any(|entry| entry.id == id)` for every added node.
-    (`is_descendant_of_indexed` already reuses a shared `by_id` map.)
-  - Why it matters: only noticeable on pipelines with hundreds of steps.
-  - Do: pass a `HashSet<String>` of seen node IDs while building the graph.
-
-### Startup and commands
-
-- [ ] **P18. Log pruning reads the config directory on every exit.**
-  - Today: `main` (`src/main.rs`) calls `ctx.logger.prune_old_logs`, which
-    runs `fs::read_dir` on every command exit. (Debug API log formatting
-    already early-returns on `!logger.is_debug()`.)
-  - Why it matters: small per-run filesystem overhead on every CLI call.
-  - Do: prune at most once a day using a stamp file or the mtime of today's
-    log.
-
-- [ ] **P14 (rest). Multi-job `status` records recent jobs one at a time.**
-  - Today: statuses are fetched 6 in flight, but `src/commands/status.rs`
-    awaits `record_recent_job` per target in a loop.
-  - Why it matters: each selected job takes its own state-file lock, read,
-    and write in series.
-  - Do: record all picked jobs in one locked state update.
-
 ### Already good, do not re-recommend
 
 `tree=` on every JSON query. History uses `{offset,end}` ranges. One nested
-depth-3 query lists jobs. Running builds read executors instead of walking
-the job tree. Log streaming uses `start` offsets and reads `X-Text-Size` /
-`X-More-Data` correctly. Crumbs are cached per client with one retry on 403.
-Non-idempotent POSTs never retry. Artifacts stream to disk with backpressure.
-The stale job cache is refreshed by a detached background process under an OS
-file lock with a 3h TTL. `--grep` is compiled once. `AutocompleteState` caches
-`filtered_for` so arrow keys and renders do not re-rank. `reqwest` keep-alive
-and `Accept-Encoding: gzip` are enabled.
+depth-3 query lists jobs, and folders deeper than `folderDepth` are fetched
+concurrently per level up to `JENKINS_READ_LIMIT`. Running builds read
+executors instead of walking the job tree. Log streaming uses `start` offsets
+and reads `X-Text-Size` / `X-More-Data` correctly; whole-build `logs` skips
+`wfapi/describe` and redundant post-read status fetches, `LineFilter` fast-paths
+plain piped chunks and linear-time `--grep` patterns, and `--since` uses a
+fixed-format RFC3339 parser. Pipeline node graph construction deduplicates via a
+`HashSet`. `tests` reads the permalink result directly and skips `wfapi/describe`.
+Crumbs are cached per client with one retry on 403. Non-idempotent POSTs never
+retry. Artifacts stream to disk with backpressure. The stale job cache is
+refreshed by a detached background process under an OS file lock with a 3h TTL.
+HTTP TLS clients are initialized lazily per redirect mode. Local git detection
+reads `.git/HEAD` and `.git/config` directly with fallback to `git` for complex
+configs. Multi-job `status` batches recent-job updates under one state lock and
+overlaps state writes with API reads. Log pruning runs only when a process wrote
+a log. `AutocompleteState` caches `filtered_for` so arrow keys and renders do
+not re-rank. `reqwest` keep-alive and `Accept-Encoding: gzip` are enabled.
 
 ## Features
 
