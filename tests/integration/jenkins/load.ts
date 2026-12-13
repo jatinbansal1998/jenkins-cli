@@ -122,10 +122,47 @@ export function summarizeSamples(samples: Sample[]): SampleSummary {
   };
 }
 
+const ISO_TIMESTAMP_RE =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:Z|[+-](\d{2}):(\d{2}))$/;
+
+function isValidIsoTimestamp(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  const match = ISO_TIMESTAMP_RE.exec(value);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  const tzHour = match[7] !== undefined ? Number(match[7]) : 0;
+  const tzMinute = match[8] !== undefined ? Number(match[8]) : 0;
+  if (
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > 31 ||
+    hour > 23 ||
+    minute > 59 ||
+    second > 59 ||
+    tzHour > 23 ||
+    tzMinute > 59
+  ) {
+    return false;
+  }
+  // Reject rolled-over impossible calendar dates such as 2026-02-30.
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return (
+    date.getUTCFullYear() === year &&
+    date.getUTCMonth() === month - 1 &&
+    date.getUTCDate() === day
+  );
+}
+
 /**
  * Strips wall-clock fields that legitimately advance between concurrent runs
  * (such as `list`'s `cachedAt` timestamp after a `--refresh`) while still
- * asserting that the field is present and valid ISO-8601.
+ * asserting that the field is present and a valid ISO-8601 calendar timestamp.
  */
 export function normalizeBaselinePayload(
   command: string,
@@ -140,7 +177,7 @@ export function normalizeBaselinePayload(
   }
   const envelope = payload as Record<string, unknown>;
   const cachedAt = envelope.cachedAt;
-  if (typeof cachedAt !== "string" || !Number.isFinite(Date.parse(cachedAt))) {
+  if (!isValidIsoTimestamp(cachedAt)) {
     throw new Error(
       `${command}: expected ISO timestamp in cachedAt, got ${String(cachedAt)}`,
     );

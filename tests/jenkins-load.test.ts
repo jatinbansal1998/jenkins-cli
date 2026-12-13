@@ -90,14 +90,20 @@ describe("Jenkins load measurement", () => {
       cachedAt: "<iso-timestamp>",
       data: [{ name: "cli-network" }],
     });
-    expect(() =>
-      normalizeBaselinePayload("list-cached", {
-        ok: true,
-        command: "list",
-        cachedAt: "not-a-timestamp",
-        data: [],
-      }),
-    ).toThrow(/cachedAt/);
+    for (const invalid of [
+      "not-a-timestamp",
+      "2026-02-30T12:00:00.000Z",
+      "August 1, 2026",
+    ]) {
+      expect(() =>
+        normalizeBaselinePayload("list-cached", {
+          ok: true,
+          command: "list",
+          cachedAt: invalid,
+          data: [],
+        }),
+      ).toThrow(/cachedAt/);
+    }
     const nonList = { ok: true, cachedAt: "keep-me" };
     expect(normalizeBaselinePayload("status", nonList)).toBe(nonList);
   });

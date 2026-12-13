@@ -103,7 +103,19 @@ fn try_detect_in_fast(dir: &Path) -> FastDetect {
         return FastDetect::Fallback;
     };
 
-    let Some(worktree_root) = abs.ancestors().find(|a| a.join(".git").exists()) else {
+    let mut worktree_root = None;
+    for ancestor in abs.ancestors() {
+        if ancestor.join(".git").exists() {
+            worktree_root = Some(ancestor);
+            break;
+        }
+        // Stop at a bare repository rather than climbing into an unrelated
+        // ancestor `.git` (e.g. a dotfiles repo at `$HOME/.git`).
+        if is_bare_git_dir(ancestor) {
+            return FastDetect::NotAGitRepo;
+        }
+    }
+    let Some(worktree_root) = worktree_root else {
         return FastDetect::NotAGitRepo;
     };
 
@@ -177,12 +189,43 @@ fn try_detect_in_fast(dir: &Path) -> FastDetect {
         .and_then(|b| parsed_cfg.branch_remotes.get(b))
         .map(String::as_str);
 
-    let remotes = order_remotes(parsed_cfg.remotes, tracking);
+    let mut remotes = order_remotes(parsed_cfg.remotes, tracking);
+    // `git remote -v` lists remotes alphabetically before our priority rules
+    // (tracking, upstream, origin, then remaining). Match that tie-break.
+    remotes.sort_by(|a, b| {
+        remote_priority(&a.name, tracking)
+            .cmp(&remote_priority(&b.name, tracking))
+            .then_with(|| a.name.cmp(&b.name))
+    });
     FastDetect::Found(GitContext {
         branch,
         remotes,
         prefix,
     })
+}
+
+fn is_bare_git_dir(dir: &Path) -> bool {
+    dir.join("HEAD").is_file() && dir.join("objects").is_dir() && dir.join("refs").is_dir()
+}
+
+/// Joins a POSIX-style relative path from `.git` / `commondir` onto `base`,
+/// resolving `.` and `..` so Windows `\\?\` verbatim paths stay normalized.
+fn join_git_path(base: &Path, raw: &str) -> PathBuf {
+    let candidate = Path::new(raw);
+    if candidate.is_absolute() {
+        return candidate.to_path_buf();
+    }
+    let mut out = base.to_path_buf();
+    for segment in raw.split(['/', '\\']) {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                out.pop();
+            }
+            part => out.push(part),
+        }
+    }
+    out
 }
 
 fn resolve_git_dirs(dot_git: &Path, worktree_root: &Path) -> Option<(PathBuf, PathBuf)> {
@@ -195,23 +238,12 @@ fn resolve_git_dirs(dot_git: &Path, worktree_root: &Path) -> Option<(PathBuf, Pa
     }
     let text = fs::read_to_string(dot_git).ok()?;
     let raw = text.trim().strip_prefix("gitdir:")?.trim();
-    let git_dir = if Path::new(raw).is_absolute() {
-        PathBuf::from(raw)
-    } else {
-        worktree_root.join(raw)
-    };
+    let git_dir = join_git_path(worktree_root, raw);
     if !git_dir.is_dir() {
         return None;
     }
     let common_dir = match fs::read_to_string(git_dir.join("commondir")) {
-        Ok(rel) => {
-            let trimmed = rel.trim();
-            if Path::new(trimmed).is_absolute() {
-                PathBuf::from(trimmed)
-            } else {
-                git_dir.join(trimmed)
-            }
-        }
+        Ok(rel) => join_git_path(&git_dir, rel.trim()),
         Err(_) => git_dir.clone(),
     };
     common_dir.is_dir().then_some((git_dir, common_dir))
@@ -235,9 +267,29 @@ fn branch_ref_exists(git_dir: &Path, common_dir: &Path, branch: &str) -> bool {
 /// Checks if global or system gitconfig defines `insteadOf`, `[remote]`, or
 /// `[include]` directives that could change `git remote -v` output.
 fn external_git_config_needs_fallback() -> bool {
-    let mut candidates: Vec<PathBuf> = Vec::with_capacity(4);
+    let mut candidates: Vec<PathBuf> = Vec::with_capacity(8);
     #[cfg(unix)]
     candidates.push(PathBuf::from("/etc/gitconfig"));
+    #[cfg(target_os = "macos")]
+    {
+        candidates.push(PathBuf::from("/opt/homebrew/etc/gitconfig"));
+        candidates.push(PathBuf::from("/usr/local/etc/gitconfig"));
+    }
+    #[cfg(windows)]
+    {
+        if let Some(pd) = std::env::var_os("PROGRAMDATA")
+            && !pd.is_empty()
+        {
+            candidates.push(PathBuf::from(pd).join("Git").join("config"));
+        }
+        for var in ["ProgramFiles", "ProgramFiles(x86)"] {
+            if let Some(pf) = std::env::var_os(var)
+                && !pf.is_empty()
+            {
+                candidates.push(PathBuf::from(pf).join("Git").join("etc").join("gitconfig"));
+            }
+        }
+    }
     if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME")
         && !xdg.is_empty()
     {
@@ -295,21 +347,23 @@ fn parse_git_config_fast(text: &str) -> Option<ParsedGitConfig> {
             return None;
         }
         if let Some(header) = line.strip_prefix('[') {
-            let close = header.rfind(']')?;
-            let inner = header[..close].trim();
+            let inner = parse_section_header(header)?;
             let lower = inner.to_ascii_lowercase();
             if lower == "include"
                 || lower.starts_with("include ")
                 || lower.starts_with("includeif")
                 || lower.starts_with("url ")
+                || lower.starts_with("url.")
             {
                 return None;
             }
             if lower == "core" {
                 section = ConfigSection::Core;
-            } else if let Some(name) = parse_subsection(inner, "remote") {
+            } else if is_section_prefix(&lower, "remote") {
+                let name = parse_subsection(inner, "remote")?;
                 section = ConfigSection::Remote(name);
-            } else if let Some(name) = parse_subsection(inner, "branch") {
+            } else if is_section_prefix(&lower, "branch") {
+                let name = parse_subsection(inner, "branch")?;
                 section = ConfigSection::Branch(name);
             } else {
                 section = ConfigSection::Other;
@@ -318,13 +372,25 @@ fn parse_git_config_fast(text: &str) -> Option<ParsedGitConfig> {
         }
 
         let Some((key_raw, val_raw)) = line.split_once('=') else {
+            // Valueless keys in git config are boolean `true`.
+            if matches!(section, ConfigSection::Core) {
+                let key = line.split(['#', ';']).next().unwrap_or(line).trim();
+                if key.eq_ignore_ascii_case("bare") {
+                    bare = true;
+                } else if key.eq_ignore_ascii_case("worktree") {
+                    return None;
+                }
+            }
             continue;
         };
         let key = key_raw.trim();
         let val = strip_git_config_value(val_raw)?;
         match section {
             ConfigSection::Core if key.eq_ignore_ascii_case("bare") => {
-                bare = val.eq_ignore_ascii_case("true");
+                bare = parse_git_bool(val)?;
+            }
+            ConfigSection::Core if key.eq_ignore_ascii_case("worktree") => {
+                return None;
             }
             ConfigSection::Remote(name)
                 if key.eq_ignore_ascii_case("url") || key.eq_ignore_ascii_case("pushurl") =>
@@ -357,6 +423,62 @@ fn parse_git_config_fast(text: &str) -> Option<ParsedGitConfig> {
         remotes,
         branch_remotes,
     })
+}
+
+/// Parses `[...]` header text after the opening `[`. Returns `None` if an
+/// inline assignment follows `]` or quotes/escapes are complex so the caller
+/// falls back to `git`.
+fn parse_section_header(after_open: &str) -> Option<&str> {
+    let bytes = after_open.as_bytes();
+    let mut in_quotes = false;
+    let mut close = None;
+    for (i, &b) in bytes.iter().enumerate() {
+        if in_quotes {
+            if b == b'\\' {
+                return None;
+            }
+            if b == b'"' {
+                in_quotes = false;
+            }
+        } else if b == b'"' {
+            in_quotes = true;
+        } else if b == b']' {
+            close = Some(i);
+            break;
+        }
+    }
+    let close = close?;
+    let trailing = after_open[close + 1..].trim();
+    if !trailing.is_empty() && !trailing.starts_with('#') && !trailing.starts_with(';') {
+        // Inline `key = value` on the same line as `[section]`: defer to `git`.
+        return None;
+    }
+    Some(after_open[..close].trim())
+}
+
+fn is_section_prefix(lower_inner: &str, kind: &str) -> bool {
+    lower_inner
+        .strip_prefix(kind)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '\t', '.', '"']))
+}
+
+fn parse_git_bool(val: &str) -> Option<bool> {
+    if val.eq_ignore_ascii_case("true")
+        || val.eq_ignore_ascii_case("yes")
+        || val.eq_ignore_ascii_case("on")
+        || val == "1"
+    {
+        Some(true)
+    } else if val.is_empty()
+        || val.eq_ignore_ascii_case("false")
+        || val.eq_ignore_ascii_case("no")
+        || val.eq_ignore_ascii_case("off")
+        || val == "0"
+    {
+        Some(false)
+    } else {
+        None
+    }
 }
 
 fn parse_subsection<'a>(inner: &'a str, kind: &str) -> Option<&'a str> {
@@ -454,6 +576,15 @@ pub fn parse_and_order_remotes(output: &str, tracking_remote: Option<&str>) -> V
     order_remotes(by_name, tracking_remote)
 }
 
+fn remote_priority(name: &str, tracking_remote: Option<&str>) -> u8 {
+    match name {
+        n if tracking_remote == Some(n) => 0,
+        "upstream" => 1,
+        "origin" => 2,
+        _ => 3,
+    }
+}
+
 fn order_remotes(
     by_name: IndexMap<String, (String, bool)>,
     tracking_remote: Option<&str>,
@@ -462,12 +593,7 @@ fn order_remotes(
         .into_iter()
         .map(|(name, (normalized, _))| GitRemote { name, normalized })
         .collect();
-    remotes.sort_by_key(|r| match r.name.as_str() {
-        n if tracking_remote == Some(n) => 0u8,
-        "upstream" => 1,
-        "origin" => 2,
-        _ => 3,
-    });
+    remotes.sort_by_key(|r| remote_priority(&r.name, tracking_remote));
     remotes
 }
 
@@ -841,5 +967,84 @@ fork2\thttps://github.com/other/app.git (push)
         let with_include = detect_in(dir.path()).unwrap();
         assert_eq!(with_include, detect_in_via_git(dir.path()).unwrap());
         assert!(with_include.remotes.iter().any(|r| r.name == "extra"));
+    }
+
+    #[test]
+    fn fast_git_detect_handles_alphabetical_remotes_bare_repos_and_complex_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let run = |cwd: &Path, args: &[&str]| {
+            let status = Command::new("git")
+                .args(args)
+                .current_dir(cwd)
+                .output()
+                .unwrap();
+            assert!(
+                status.status.success(),
+                "git {:?}: {}",
+                args,
+                String::from_utf8_lossy(&status.stderr)
+            );
+        };
+        run(dir.path(), &["init", "--initial-branch=main"]);
+        run(dir.path(), &["config", "user.name", "Test"]);
+        run(
+            dir.path(),
+            &["config", "user.email", "test@example.invalid"],
+        );
+        std::fs::write(dir.path().join("README.md"), "hi\n").unwrap();
+        run(dir.path(), &["add", "."]);
+        run(dir.path(), &["commit", "-m", "init"]);
+        // Define zeta before alpha: both fast path and git CLI must return alpha before zeta.
+        run(
+            dir.path(),
+            &["remote", "add", "zeta", "https://github.com/acme/zeta.git"],
+        );
+        run(
+            dir.path(),
+            &[
+                "remote",
+                "add",
+                "alpha",
+                "https://github.com/acme/alpha.git",
+            ],
+        );
+        assert_eq!(detect_in(dir.path()), detect_in_via_git(dir.path()));
+        let names: Vec<String> = detect_in(dir.path())
+            .unwrap()
+            .remotes
+            .into_iter()
+            .map(|r| r.name)
+            .collect();
+        assert_eq!(names, ["alpha", "zeta"]);
+
+        // Bare repo inside an ancestor git repo must return None, not the parent repo.
+        let bare = dir.path().join("mirrors/app.git");
+        std::fs::create_dir_all(&bare).unwrap();
+        run(&bare, &["init", "--bare"]);
+        assert_eq!(detect_in(&bare), None);
+        assert_eq!(detect_in(&bare), detect_in_via_git(&bare));
+
+        // Legacy dot-section syntax, trailing comments with `]`, and core.worktree fall back cleanly.
+        assert!(
+            parse_git_config_fast("[remote.origin]\n\turl = https://github.com/a/b.git\n")
+                .is_none()
+        );
+        assert!(parse_git_config_fast("[branch \"a\\\"b\"]\n\tremote = origin\n").is_none());
+        assert!(parse_git_config_fast("[core]\n\tworktree = ../actual\n").is_none());
+        assert!(
+            parse_git_config_fast("[remote \"origin\"] url = https://github.com/a/b.git\n")
+                .is_none()
+        );
+        let with_comment = parse_git_config_fast(
+            "[remote \"origin\"] # [mirror]\n\turl = https://github.com/a/b.git\n",
+        )
+        .unwrap();
+        assert!(with_comment.remotes.contains_key("origin"));
+        assert!(parse_git_config_fast("[core]\n\tbare\n").unwrap().bare);
+        assert!(
+            parse_git_config_fast("[core]\n\tbare = yes\n")
+                .unwrap()
+                .bare
+        );
     }
 }

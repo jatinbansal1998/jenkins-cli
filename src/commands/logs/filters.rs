@@ -26,7 +26,7 @@ const CONCEALED_PREFIX: &str = "\x1b[8mha:////";
 const CONCEALED_SUFFIX: &str = "\x1b[0m";
 
 /// Strips Jenkins concealed console-note metadata (`\x1b[8mha:////...\x1b[0m`
-/// within a single line) without invoking the regex engine.
+/// within a single line) in O(N) time without invoking the regex engine.
 pub fn strip_concealed_metadata<'a>(input: &'a str) -> Cow<'a, str> {
     let Some(first) = input.find(CONCEALED_PREFIX) else {
         return Cow::Borrowed(input);
@@ -34,21 +34,27 @@ pub fn strip_concealed_metadata<'a>(input: &'a str) -> Cow<'a, str> {
     let mut out = String::with_capacity(input.len());
     let mut pos = 0usize;
     let mut search_from = first;
+    let mut line_end = 0usize;
     while let Some(rel) = input[search_from..].find(CONCEALED_PREFIX) {
         let start = search_from + rel;
         let payload_start = start + CONCEALED_PREFIX.len();
-        let rest = &input[payload_start..];
-        let line_end = rest
-            .as_bytes()
-            .iter()
-            .position(|&b| b == b'\n' || b == b'\r')
-            .unwrap_or(rest.len());
-        if let Some(end_rel) = rest[..line_end].find(CONCEALED_SUFFIX) {
+        if payload_start >= line_end {
+            let rest = &input[payload_start..];
+            line_end = payload_start
+                + rest
+                    .as_bytes()
+                    .iter()
+                    .position(|&b| b == b'\n' || b == b'\r')
+                    .unwrap_or(rest.len());
+        }
+        if let Some(end_rel) = input[payload_start..line_end].find(CONCEALED_SUFFIX) {
             out.push_str(&input[pos..start]);
             pos = payload_start + end_rel + CONCEALED_SUFFIX.len();
             search_from = pos;
         } else {
-            search_from = payload_start;
+            // No closing suffix exists anywhere before `line_end`, so no later
+            // prefix on this same line can close either.
+            search_from = line_end;
         }
     }
     if pos == 0 {

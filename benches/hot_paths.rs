@@ -161,17 +161,35 @@ fn build_timestamped_log(lines: usize) -> String {
 }
 
 fn setup_temp_git_repo(root: &Path) {
+    const GIT_ENV_OVERRIDES: [&str; 10] = [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_CEILING_DIRECTORIES",
+        "GIT_COMMON_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_CONFIG",
+        "GIT_CONFIG_GLOBAL",
+        "GIT_CONFIG_SYSTEM",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_COUNT",
+    ];
     let run = |args: &[&str]| {
-        let status = Command::new("git")
-            .args(args)
+        let mut cmd = Command::new("git");
+        cmd.args(args)
             .current_dir(root)
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        for var in GIT_ENV_OVERRIDES {
+            cmd.env_remove(var);
+        }
+        let status = cmd
             .status()
             .expect("git must be installed to run benchmarks");
         assert!(status.success(), "git {:?} failed", args);
     };
     run(&["init", "--initial-branch=main"]);
+    run(&["config", "user.name", "Bench"]);
+    run(&["config", "user.email", "bench@example.invalid"]);
     run(&[
         "remote",
         "add",
@@ -180,6 +198,9 @@ fn setup_temp_git_repo(root: &Path) {
     ]);
     run(&["config", "branch.main.remote", "origin"]);
     std::fs::create_dir_all(root.join("services/payments")).unwrap();
+    std::fs::write(root.join("services/payments/README.md"), "bench\n").unwrap();
+    run(&["add", "."]);
+    run(&["commit", "-m", "bench init"]);
 }
 
 fn main() {

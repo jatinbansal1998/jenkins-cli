@@ -33,8 +33,8 @@ refreshed by a detached background process under an OS file lock with a 3h TTL.
 HTTP TLS clients are initialized lazily per redirect mode. Local git detection
 reads `.git/HEAD` and `.git/config` directly with fallback to `git` for complex
 configs. Multi-job `status` batches recent-job updates under one state lock and
-overlaps state writes with API reads. Log pruning runs only when a process wrote
-a log. `AutocompleteState` caches `filtered_for` so arrow keys and renders do
+overlaps state writes with API reads. Log pruning runs at most once per day via a stamp file (or whenever a process
+wrote a log). `AutocompleteState` caches `filtered_for` so arrow keys and renders do
 not re-rank. `reqwest` keep-alive and `Accept-Encoding: gzip` are enabled.
 
 ## Features

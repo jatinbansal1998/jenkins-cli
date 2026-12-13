@@ -243,7 +243,7 @@ impl JenkinsClient {
                 break;
             }
             let tree = format!("jobs[{}]", self.folder_tree());
-            let fetched: Vec<Result<(Vec<ApiJob>, bool), CliError>> = stream::iter(to_fetch)
+            let fetched: Vec<(Vec<ApiJob>, bool)> = stream::iter(to_fetch)
                 .map(|(folder_url, name, is_mb)| {
                     let url = tree_url(&folder_url, &tree);
                     async move {
@@ -251,15 +251,14 @@ impl JenkinsClient {
                             .http
                             .get_json(&url, &format!("list jobs in folder {name}"))
                             .await?;
-                        Ok((data.jobs.unwrap_or_default(), is_mb))
+                        Ok::<_, CliError>((data.jobs.unwrap_or_default(), is_mb))
                     }
                 })
                 .buffered(JENKINS_READ_LIMIT)
-                .collect()
-                .await;
+                .try_collect()
+                .await?;
             current = Vec::new();
-            for batch in fetched {
-                let (children, is_mb) = batch?;
+            for (children, is_mb) in fetched {
                 current.extend(children.into_iter().map(|c| (c, is_mb)));
             }
         }

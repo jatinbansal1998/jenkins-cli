@@ -89,6 +89,7 @@ describe.skipIf(process.env.JENKINS_INTEGRATION_LOAD !== "1")(
           // Wait for init.groovy's startup multibranch scan to finish so the job
           // list is stable before capturing the serial baseline.
           const scanDeadline = Date.now() + 30_000;
+          let scanReady = false;
           while (Date.now() < scanDeadline) {
             const probe = await invokeCli(home, [
               "list",
@@ -101,9 +102,15 @@ describe.skipIf(process.env.JENKINS_INTEGRATION_LOAD !== "1")(
               probe.stdout.includes('"demo-app-multibranch/feature-alpha"') &&
               probe.stdout.includes('"demo-app-multibranch/feature%2Finfer"')
             ) {
+              scanReady = true;
               break;
             }
             await Bun.sleep(250);
+          }
+          if (!scanReady) {
+            throw new Error(
+              "Timed out waiting for demo-app-multibranch startup scan.",
+            );
           }
           const baseline = new Map<string, unknown>();
           for (const scenario of scenarios) {
@@ -173,6 +180,13 @@ describe.skipIf(process.env.JENKINS_INTEGRATION_LOAD !== "1")(
                     HOME: home,
                     XDG_CONFIG_HOME: join(home, ".config"),
                     XDG_CACHE_HOME: join(home, ".cache"),
+                    ...(process.platform === "win32"
+                      ? {
+                          USERPROFILE: home,
+                          LOCALAPPDATA: join(home, "AppData", "Local"),
+                          APPDATA: join(home, "AppData", "Roaming"),
+                        }
+                      : {}),
                     JENKINS_URL: jenkinsUrl,
                     JENKINS_USER: process.env.JENKINS_INTEGRATION_USER,
                     JENKINS_API_TOKEN: process.env.JENKINS_INTEGRATION_TOKEN,
@@ -252,7 +266,9 @@ describe.skipIf(process.env.JENKINS_INTEGRATION_LOAD !== "1")(
           const cacheRoot =
             process.platform === "darwin"
               ? join(home, "Library", "Caches", "jenkins-cli")
-              : join(home, ".cache", "jenkins-cli");
+              : process.platform === "win32"
+                ? join(home, "AppData", "Local", "jenkins-cli")
+                : join(home, ".cache", "jenkins-cli");
           const cacheFiles = (await readdir(cacheRoot).catch(() => [])).filter(
             (name) => /^jobs-.*\.json$/.test(name),
           );

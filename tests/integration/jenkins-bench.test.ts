@@ -96,6 +96,7 @@ describe.skipIf(process.env.JENKINS_INTEGRATION_BENCH !== "1")(
             // Wait for init.groovy's startup multibranch scan to finish so
             // list-refresh measures a stable job catalog.
             const scanDeadline = Date.now() + 30_000;
+            let scanReady = false;
             while (Date.now() < scanDeadline) {
               const probe = await invokeCli(home, [
                 "list",
@@ -108,9 +109,15 @@ describe.skipIf(process.env.JENKINS_INTEGRATION_BENCH !== "1")(
                 probe.stdout.includes('"demo-app-multibranch/feature-alpha"') &&
                 probe.stdout.includes('"demo-app-multibranch/feature%2Finfer"')
               ) {
+                scanReady = true;
                 break;
               }
               await Bun.sleep(250);
+            }
+            if (!scanReady) {
+              throw new Error(
+                "Timed out waiting for demo-app-multibranch startup scan.",
+              );
             }
 
             const scenarios: BenchScenario[] = [
@@ -283,6 +290,13 @@ describe.skipIf(process.env.JENKINS_INTEGRATION_BENCH !== "1")(
               HOME: home,
               XDG_CONFIG_HOME: join(home, ".config"),
               XDG_CACHE_HOME: join(home, ".cache"),
+              ...(process.platform === "win32"
+                ? {
+                    USERPROFILE: home,
+                    LOCALAPPDATA: join(home, "AppData", "Local"),
+                    APPDATA: join(home, "AppData", "Roaming"),
+                  }
+                : {}),
               JENKINS_URL: jenkinsUrl,
               JENKINS_USER: process.env.JENKINS_INTEGRATION_USER,
               JENKINS_API_TOKEN: process.env.JENKINS_INTEGRATION_TOKEN,
@@ -432,14 +446,35 @@ async function drainStreamByteCount(
 
 async function setupBenchGitCheckout(dir: string): Promise<void> {
   await mkdir(dir, { recursive: true });
+  await Bun.write(join(dir, "README.md"), "bench\n");
+  const cleanEnv = { ...process.env };
+  for (const key of [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_CEILING_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_CONFIG",
+    "GIT_CONFIG_GLOBAL",
+    "GIT_CONFIG_SYSTEM",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+  ]) {
+    delete cleanEnv[key];
+  }
   for (const args of [
     ["init", "--initial-branch=main"],
+    ["config", "user.name", "Bench"],
+    ["config", "user.email", "bench@example.invalid"],
     ["remote", "add", "origin", "git@github.com:acme/demo-app.git"],
     ["config", "branch.main.remote", "origin"],
+    ["add", "README.md"],
+    ["commit", "-m", "bench init"],
   ]) {
     const child = Bun.spawn({
       cmd: ["git", ...args],
       cwd: dir,
+      env: cleanEnv,
       stdout: "pipe",
       stderr: "pipe",
     });

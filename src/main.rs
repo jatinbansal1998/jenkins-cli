@@ -19,6 +19,6 @@ async fn main() -> ExitCode {
         code = cli::run(&args, &ctx) => code,
         () = jenkins_cli::interrupt::unhandled_ctrl_c() => jenkins_cli::error::EXIT_INTERRUPTED,
     };
-    ctx.logger.prune_old_logs_if_written(Utc::now());
+    ctx.logger.prune_old_logs_if_due(Utc::now());
     ExitCode::from(code)
 }

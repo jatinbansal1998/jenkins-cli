@@ -98,8 +98,8 @@ bun scripts/compare-bench.ts before.json after.json
 
 `bench:rust` runs pure-CPU Rust micro-benchmarks (`benches/hot_paths.rs`) covering
 CLI parsing, help rendering, 40k-line log filtering/transforming, 2,000-job fuzzy
-ranking/sorting/caching, and local git detection. Pass `-- --json` to save a
-machine-readable report.
+ranking/sorting/caching, and local git detection. Export a JSON report with
+`bun run bench:rust -- -- --json > before.json`.
 
 `bench:jenkins` boots the disposable controller, seeds pipeline, large-log
 (~5 MB), and test-result builds, and runs serial warmup + measured iterations

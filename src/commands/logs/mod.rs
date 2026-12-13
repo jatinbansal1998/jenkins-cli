@@ -1423,11 +1423,17 @@ impl LineFilter {
             more: event.more,
             identity: event.identity,
         };
-        // Fast path for the default piped mode (`strip_notes` only): strip
-        // concealed Jenkins metadata in one scan over the complete lines without
-        // per-line splitting or regex calls, preserving exact partial-line/offset
-        // boundaries.
-        if !self.plain && !self.no_timestamps && self.grep.is_none() {
+        // Fast path for the default piped mode (`strip_notes` only) on LF-only
+        // chunks: strip concealed Jenkins metadata in one scan over complete
+        // lines without per-line splitting or regex calls, preserving exact
+        // partial-line/offset boundaries. Chunks containing CR fall through to
+        // `iter_log_lines` so CR-delimited progress streams and split CRLFs
+        // behave identically.
+        if !self.plain
+            && !self.no_timestamps
+            && self.grep.is_none()
+            && !text.as_bytes().contains(&b'\r')
+        {
             return match text.rfind('\n') {
                 Some(pos) if pos + 1 == text.len() => {
                     let cleaned = match strip_concealed_metadata(&text) {
@@ -1752,5 +1758,46 @@ mod tests {
         let mut filter = filter("tail", 0);
         assert_eq!(filter.chunk(event("tail without newline")), None);
         assert_eq!(filter.flush()[0].text, "tail without newline");
+    }
+
+    #[test]
+    fn strip_notes_streams_cr_progress_and_keeps_offsets() {
+        let mut lf = LineFilter {
+            strip_notes: true,
+            grep: None,
+            ..filter("", 0)
+        };
+        let first = lf
+            .chunk(ChunkEvent {
+                offset: 0,
+                next_offset: 18,
+                ..event("init\nstep 1\rstep 2")
+            })
+            .unwrap();
+        assert_eq!(first.text, "init\nstep 1\r");
+        assert_eq!((first.offset, first.next_offset), (0, 12));
+
+        let mut progress = LineFilter {
+            strip_notes: true,
+            grep: None,
+            ..filter("", 0)
+        };
+        assert_eq!(
+            progress.chunk(ChunkEvent {
+                offset: 0,
+                next_offset: 4,
+                ..event("one\r")
+            }),
+            None
+        );
+        let second = progress
+            .chunk(ChunkEvent {
+                offset: 4,
+                next_offset: 8,
+                ..event("two\r")
+            })
+            .unwrap();
+        assert_eq!(second.text, "one\r");
+        assert_eq!((second.offset, second.next_offset), (0, 4));
     }
 }
