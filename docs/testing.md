@@ -86,18 +86,39 @@ arguments. It is not a firewall and cannot identify encrypted URLs from IPs.
 Unconnected UDP, inherited sockets, interactive sessions, the controller, and
 tooling downloads are outside the audit. macOS and Windows do not run this audit.
 
-## Load tests
+## Benchmarks and load tests
 
 ```bash
+bun run bench:rust
+bun run bench:jenkins
 bun run test:load:jenkins
 JENKINS_LOAD_CONCURRENCY=8 JENKINS_LOAD_SECONDS=60 bun run test:load:jenkins
+bun scripts/compare-bench.ts before.json after.json
 ```
 
-The Linux/macOS runner seeds a disposable controller, then compares concurrent
+`bench:rust` runs pure-CPU Rust micro-benchmarks (`benches/hot_paths.rs`) covering
+CLI parsing, help rendering, 40k-line log filtering/transforming, 2,000-job fuzzy
+ranking/sorting/caching, and local git detection. Export a JSON report with
+`bun run bench:rust -- -- --json > before.json`.
+
+`bench:jenkins` boots the disposable controller, seeds pipeline, large-log
+(~5 MB), and test-result builds, and runs serial warmup + measured iterations
+across startup, cached, live API, large-log, and in-git commands, writing
+`bench.json` (wall-clock and per-child CPU percentiles).
+
+| Setting                    | Default | Range      |
+| -------------------------- | ------- | ---------- |
+| `JENKINS_BENCH_RUNS`       | 15      | 1–200      |
+| `JENKINS_BENCH_WARMUP`     | 3       | 0–20       |
+| `JENKINS_BENCH_TIMEOUT_MS` | 30000ms | 100–120000 |
+
+`test:load:jenkins` seeds a disposable controller, then compares concurrent
 read commands against serial baselines using a shared isolated cache. Traffic
-is read-only after setup. Results include latency percentiles, throughput,
-failures, and resource samples in `load.json`. Native macOS resource sampling
-is unavailable. Setup and tracing are excluded from latency measurements.
+is read-only after setup. Results include latency percentiles, per-child CPU
+percentiles, throughput, failures, and container resource samples in `load.json`.
+Native macOS resource sampling is unavailable. Setup and tracing are excluded
+from latency measurements. `scripts/compare-bench.ts` prints a markdown delta
+table for any pair of `bench.json`, `load.json`, or `hot_paths --json` reports.
 
 | Setting                    | Default    | Range      |
 | -------------------------- | ---------- | ---------- |

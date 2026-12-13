@@ -250,6 +250,31 @@ pub async fn record_recent_job(cache_dir: &Path, jenkins_url: &str, job_url: &st
     record_job_usage(cache_dir, jenkins_url, job_url, None, None).await;
 }
 
+/// Records several recently used jobs in order under a single state lock,
+/// skipping disk I/O when nothing changed.
+pub async fn record_recent_jobs(cache_dir: &Path, jenkins_url: &str, job_urls: &[&str]) {
+    let urls: Vec<String> = job_urls
+        .iter()
+        .map(|u| normalize_job_url(u))
+        .filter(|u| !u.is_empty())
+        .collect();
+    if urls.is_empty() {
+        return;
+    }
+    let _ = update_job_state(cache_dir, jenkins_url, |mut state| {
+        let mut changed = false;
+        for url in urls {
+            if prepend_unique(&mut state.recent_jobs, url, MAX_RECENT_JOBS, |e| {
+                job_url_key(Some(e))
+            }) {
+                changed = true;
+            }
+        }
+        changed.then_some(state)
+    })
+    .await;
+}
+
 pub fn repo_recent_jobs(cache_dir: &Path, jenkins_url: &str, repo_keys: &[&str]) -> Vec<String> {
     if repo_keys.is_empty() {
         return Vec::new();
@@ -494,5 +519,25 @@ mod tests {
         )
         .await;
         assert_eq!(fs::read_to_string(&path).unwrap(), sentinel);
+    }
+
+    #[tokio::test]
+    async fn record_recent_jobs_batches_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let url = "https://ci.example";
+        record_recent_jobs(
+            dir.path(),
+            url,
+            &[
+                "https://ci/job/a/",
+                "https://ci/job/b/",
+                "https://ci/job/c/",
+            ],
+        )
+        .await;
+        assert_eq!(
+            read_job_state(dir.path(), url).recent_jobs,
+            vec!["https://ci/job/c", "https://ci/job/b", "https://ci/job/a"]
+        );
     }
 }

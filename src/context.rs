@@ -2,13 +2,16 @@
 //! instead of reading the environment, so tests build one by hand and never
 //! call `set_var`.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use crate::cli::VERSION;
 use crate::config::env::{EnvSnapshot, Platform};
+use crate::config::file::{LoadedConfig, read_config};
 use crate::config::paths::Paths;
+use crate::error::CliError;
 use crate::logger::Logger;
 use crate::output;
+use crate::util::lock_mutex;
 
 pub struct Context {
     pub env: EnvSnapshot,
@@ -21,6 +24,9 @@ pub struct Context {
     pub stdin_is_tty: bool,
     /// `None` off a terminal.
     pub terminal_columns: Option<usize>,
+    /// One-shot cache for the config read during startup (`debug_default`) so
+    /// `Session::open` does not re-read and re-parse `jenkins-cli-config.json`.
+    cached_config: Mutex<Option<Option<LoadedConfig>>>,
 }
 
 impl Context {
@@ -42,6 +48,18 @@ impl Context {
             } else {
                 None
             },
+            cached_config: Mutex::new(None),
         }
+    }
+
+    pub fn stash_config(&self, loaded: Option<LoadedConfig>) {
+        *lock_mutex(&self.cached_config) = Some(loaded);
+    }
+
+    pub fn take_or_read_config(&self) -> Result<Option<LoadedConfig>, CliError> {
+        if let Some(loaded) = lock_mutex(&self.cached_config).take() {
+            return Ok(loaded);
+        }
+        read_config(&self.paths.config_file())
     }
 }

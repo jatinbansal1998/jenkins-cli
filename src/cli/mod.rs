@@ -147,25 +147,29 @@ async fn dispatch(
         return Ok(0);
     }
     let scan = ArgScan::scan(&root, args);
-    let argv = std::iter::once("jenkins-cli".to_string()).chain(scan.normalized.iter().cloned());
-    let cli = root
-        .clone()
-        .try_get_matches_from(argv)
-        .and_then(|m| Cli::from_arg_matches(&m))
-        .map_err(|e| usage::usage_error(&e, &root, &scan))?;
-
-    let debug = match cli.global.debug() {
-        Some(d) => d,
-        None => debug_default(&ctx.env, || read_config(&ctx.paths.config_file()))?,
-    };
-    ctx.logger.set_debug(debug);
-
     let path: Vec<&str> = if scan.path.is_empty() {
         vec!["list"]
     } else {
         scan.path.iter().map(String::as_str).collect()
     };
-    if cli.global.json && !supports_json(&root, &path) {
+    let json_supported = supports_json(&root, &path);
+    let argv = std::iter::once("jenkins-cli".to_string()).chain(scan.normalized.iter().cloned());
+    let cli = root
+        .try_get_matches_from(argv)
+        .and_then(|m| Cli::from_arg_matches(&m))
+        .map_err(|e| usage::usage_error(&e, &Cli::command(), &scan))?;
+
+    let debug = match cli.global.debug() {
+        Some(d) => d,
+        None => debug_default(&ctx.env, || {
+            let loaded = read_config(&ctx.paths.config_file())?;
+            ctx.stash_config(loaded.clone());
+            Ok(loaded)
+        })?,
+    };
+    ctx.logger.set_debug(debug);
+
+    if cli.global.json && !json_supported {
         return Err(CliError::usage(
             format!("'{}' does not support --json output.", path.join(" ")),
             (),

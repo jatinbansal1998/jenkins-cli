@@ -3,16 +3,16 @@
 
 use serde::Serialize;
 
-use super::{build_selector, open_session, resolve_completed_build};
+use super::{build_selector, open_session};
 use crate::cli::args::GlobalArgs;
 use crate::cli::commands::TestsArgs;
 use crate::context::Context;
-use crate::error::CliError;
+use crate::error::{CliError, ErrorCode};
 use crate::format::format_duration;
-use crate::jenkins::models::{BuildTestReport, TestFailure};
+use crate::jenkins::models::{BuildPermalink, BuildTestReport, TestFailure};
 use crate::output::{emit_json_success, write_stdout};
 use crate::session::OutputMode;
-use crate::targets::resolve_build_selector;
+use crate::targets::{ResolvedTarget, resolve_build_selector};
 
 #[derive(Debug, Serialize)]
 struct JsonTestsBuild {
@@ -53,18 +53,74 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &TestsArgs) -> Result
         None,
     )?;
     let target = resolve_build_selector(&session, &selector, !session.interactive()).await?;
-    let (build_url, _, build_number) =
-        resolve_completed_build(&session, target, "Tests require a build or job target.").await?;
-    let status = session.client.get_build_status(&build_url).await?;
-    let report = session
-        .client
-        .get_test_report(
-            &build_url,
-            args.failed,
-            status.build_number.or(build_number),
-            status.result.clone(),
-        )
-        .await?;
+    let report = match target {
+        ResolvedTarget::Job(job_target) => {
+            let Some(completed) = session
+                .client
+                .get_permalink_build(&job_target.job_url, BuildPermalink::LastCompletedBuild)
+                .await?
+            else {
+                return Err(CliError::new(
+                    ErrorCode::NoCompletedBuild,
+                    format!("No completed builds found for {}.", job_target.job_label),
+                    vec![
+                        "Trigger a build first, or pass --build <number> or --build-url <url>."
+                            .to_string(),
+                    ],
+                ));
+            };
+            if completed.result.is_some() {
+                session
+                    .client
+                    .get_test_report(
+                        &completed.build_url,
+                        args.failed,
+                        Some(completed.build_number),
+                        completed.result,
+                    )
+                    .await?
+            } else {
+                let (status, report) = tokio::join!(
+                    session.client.get_build_log_status(&completed.build_url),
+                    session.client.get_test_report(
+                        &completed.build_url,
+                        args.failed,
+                        Some(completed.build_number),
+                        None,
+                    ),
+                );
+                let status = status?;
+                let mut report = report?;
+                report.build_number = status.build_number.or(report.build_number);
+                report.build_result = status.result.or(report.build_result);
+                report
+            }
+        }
+        ResolvedTarget::Build {
+            build_url,
+            build_number,
+            ..
+        } => {
+            let number = Some(build_number as i64).filter(|&n| n > 0);
+            let (status, report) = tokio::join!(
+                session.client.get_build_log_status(&build_url),
+                session
+                    .client
+                    .get_test_report(&build_url, args.failed, number, None),
+            );
+            let status = status?;
+            let mut report = report?;
+            report.build_number = status.build_number.or(number);
+            report.build_result = status.result;
+            report
+        }
+        ResolvedTarget::Queue { .. } => {
+            return Err(CliError::usage(
+                "Tests require a build or job target.",
+                vec![],
+            ));
+        }
+    };
     if session.mode == OutputMode::Json {
         emit_json_success("tests", &json_tests(report));
     } else {

@@ -197,8 +197,11 @@ pub fn read_job_cache(cache_dir: &Path, jenkins_url: &str) -> Option<JobCache> {
     let text = fs::read_to_string(job_cache_path(cache_dir, jenkins_url)).ok()?;
     let mut cache: JobCache = serde_json::from_str(&text).ok()?;
     for job in &mut cache.jobs {
-        job.url = normalize_optional_job_url(Some(&job.url))
-            .unwrap_or_else(|| job.url.trim().to_string());
+        let trimmed = job.url.trim();
+        let clean = trimmed.trim_end_matches('/');
+        if clean.len() != job.url.len() {
+            job.url = clean.to_string();
+        }
         if let Some(Some(build)) = &job.last_build
             && (build.number < 0 || build.url.trim().is_empty())
         {

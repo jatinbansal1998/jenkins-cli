@@ -9,7 +9,6 @@ use crate::auth::migration::maybe_migrate_token;
 use crate::cli::VERSION;
 use crate::cli::args::GlobalArgs;
 use crate::config::env::EnvSnapshot;
-use crate::config::file::read_config;
 use crate::config::resolve::{EnvConfig, LoadEnvOptions, load_env, resolve_api_token};
 use crate::context::Context;
 use crate::error::CliError;
@@ -86,7 +85,7 @@ impl Session {
             ctx.stdout_is_tty,
         );
         let interactive = mode == OutputMode::Interactive;
-        let loaded = read_config(&ctx.paths.config_file())?;
+        let loaded = ctx.take_or_read_config()?;
         let config = loaded.as_ref().map(|loaded| loaded.config.clone());
         let env = load_context_env(ctx, global, command, loaded)?;
         if interactive {

@@ -12,6 +12,7 @@ import {
 import {
   loadFailures,
   loadSettings,
+  normalizeBaselinePayload,
   summarizeSamples,
   type Sample,
 } from "./jenkins/load";
@@ -43,6 +44,10 @@ describe.skipIf(process.env.JENKINS_INTEGRATION_LOAD !== "1")(
           { name: "list-refresh", args: ["list", "--refresh", "--json"] },
           { name: "list-cached", args: ["list", "--json"] },
           {
+            name: "list-search",
+            args: ["list", "--search", "cli", "--json"],
+          },
+          {
             name: "status",
             args: [
               "status",
@@ -50,6 +55,10 @@ describe.skipIf(process.env.JENKINS_INTEGRATION_LOAD !== "1")(
               `${jenkinsUrl}/job/cli-network/`,
               "--json",
             ],
+          },
+          {
+            name: "status-job",
+            args: ["status", "--job", "cli-network", "--json"],
           },
           {
             name: "history",
@@ -77,13 +86,42 @@ describe.skipIf(process.env.JENKINS_INTEGRATION_LOAD !== "1")(
             ok: true,
             data: { result: "SUCCESS" },
           });
+          // Wait for init.groovy's startup multibranch scan to finish so the job
+          // list is stable before capturing the serial baseline.
+          const scanDeadline = Date.now() + 30_000;
+          let scanReady = false;
+          while (Date.now() < scanDeadline) {
+            const probe = await invokeCli(home, [
+              "list",
+              "--refresh",
+              "--json",
+            ]);
+            if (
+              probe.exitCode === 0 &&
+              probe.stdout.includes('"demo-app-multibranch/main"') &&
+              probe.stdout.includes('"demo-app-multibranch/feature-alpha"') &&
+              probe.stdout.includes('"demo-app-multibranch/feature%2Finfer"')
+            ) {
+              scanReady = true;
+              break;
+            }
+            await Bun.sleep(250);
+          }
+          if (!scanReady) {
+            throw new Error(
+              "Timed out waiting for demo-app-multibranch startup scan.",
+            );
+          }
           const baseline = new Map<string, unknown>();
           for (const scenario of scenarios) {
             const result = await invokeCli(home, scenario.args);
             expect(result.exitCode, result.output).toBe(0);
             const payload = parseJson(result);
             expect(payload).toMatchObject({ ok: true });
-            baseline.set(scenario.name, payload);
+            baseline.set(
+              scenario.name,
+              normalizeBaselinePayload(scenario.name, payload),
+            );
           }
           const sampling = { active: true };
           const container = process.env.JENKINS_INTEGRATION_CONTAINER;
@@ -142,6 +180,13 @@ describe.skipIf(process.env.JENKINS_INTEGRATION_LOAD !== "1")(
                     HOME: home,
                     XDG_CONFIG_HOME: join(home, ".config"),
                     XDG_CACHE_HOME: join(home, ".cache"),
+                    ...(process.platform === "win32"
+                      ? {
+                          USERPROFILE: home,
+                          LOCALAPPDATA: join(home, "AppData", "Local"),
+                          APPDATA: join(home, "AppData", "Roaming"),
+                        }
+                      : {}),
                     JENKINS_URL: jenkinsUrl,
                     JENKINS_USER: process.env.JENKINS_INTEGRATION_USER,
                     JENKINS_API_TOKEN: process.env.JENKINS_INTEGRATION_TOKEN,
@@ -171,15 +216,24 @@ describe.skipIf(process.env.JENKINS_INTEGRATION_LOAD !== "1")(
                   else if (stderr.trim()) error = "unexpected stderr";
                   else {
                     try {
+                      const normalized = normalizeBaselinePayload(
+                        scenario.name,
+                        JSON.parse(stdout),
+                      );
                       if (
                         !isDeepStrictEqual(
-                          JSON.parse(stdout),
+                          normalized,
                           baseline.get(scenario.name),
                         )
                       )
                         error = "response differs from serial baseline";
-                    } catch {
-                      error = "invalid JSON";
+                    } catch (err) {
+                      error =
+                        err instanceof SyntaxError
+                          ? "invalid JSON"
+                          : err instanceof Error
+                            ? err.message
+                            : "invalid response";
                     }
                   }
                   samples.push({
@@ -212,7 +266,9 @@ describe.skipIf(process.env.JENKINS_INTEGRATION_LOAD !== "1")(
           const cacheRoot =
             process.platform === "darwin"
               ? join(home, "Library", "Caches", "jenkins-cli")
-              : join(home, ".cache", "jenkins-cli");
+              : process.platform === "win32"
+                ? join(home, "AppData", "Local", "jenkins-cli")
+                : join(home, ".cache", "jenkins-cli");
           const cacheFiles = (await readdir(cacheRoot).catch(() => [])).filter(
             (name) => /^jobs-.*\.json$/.test(name),
           );

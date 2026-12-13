@@ -847,6 +847,7 @@ impl BuildPermalink {
 pub struct BuildReference {
     pub build_url: String,
     pub build_number: i64,
+    pub result: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

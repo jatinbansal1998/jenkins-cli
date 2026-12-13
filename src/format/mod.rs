@@ -8,13 +8,49 @@ use std::cmp::Ordering;
 
 const PUNCTUATION_ORDER: &str = "_-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$";
 
+const ASCII_PRIMARY: [(u8, u8); 128] = build_ascii_primary();
+
+const fn build_ascii_primary() -> [(u8, u8); 128] {
+    let punct = PUNCTUATION_ORDER.as_bytes();
+    let mut table = [(0u8, 0u8); 128];
+    let mut b = 0usize;
+    while b < 128 {
+        let byte = b as u8;
+        if matches!(byte, b' ' | b'\t' | b'\n' | b'\x0b' | b'\x0c' | b'\r') {
+            table[b] = (0, byte);
+        } else {
+            let mut p = 0usize;
+            let mut found = false;
+            while p < punct.len() {
+                if punct[p] == byte {
+                    table[b] = (1, p as u8);
+                    found = true;
+                    break;
+                }
+                p += 1;
+            }
+            if !found {
+                if byte.is_ascii_digit() {
+                    table[b] = (3, byte);
+                } else if byte.is_ascii_alphabetic() {
+                    table[b] = (4, byte.to_ascii_lowercase());
+                } else {
+                    table[b] = (2, byte);
+                }
+            }
+        }
+        b += 1;
+    }
+    table
+}
+
 fn primary(c: char) -> (u8, u32) {
+    if c.is_ascii() {
+        let (group, weight) = ASCII_PRIMARY[c as usize];
+        return (group, u32::from(weight));
+    }
     if c.is_whitespace() {
         (0, c as u32)
-    } else if let Some(i) = PUNCTUATION_ORDER.find(c) {
-        (1, i as u32)
-    } else if c.is_ascii_digit() {
-        (3, c as u32)
     } else if c.is_alphabetic() {
         let low = c.to_lowercase().next().unwrap_or(c);
         let base = match low {
@@ -29,8 +65,6 @@ fn primary(c: char) -> (u8, u32) {
             other => other,
         };
         (4, base as u32)
-    } else if c.is_ascii() {
-        (2, c as u32)
     } else {
         (5, c as u32)
     }
@@ -39,6 +73,30 @@ fn primary(c: char) -> (u8, u32) {
 /// Root-locale approximation of JS `localeCompare`: punctuation < digits < letters,
 /// case-insensitive first, lowercase wins case ties.
 pub fn locale_compare(left: &str, right: &str) -> Ordering {
+    if left.is_ascii() && right.is_ascii() {
+        let (lb, rb) = (left.as_bytes(), right.as_bytes());
+        let len = lb.len().min(rb.len());
+        let mut case_tie = Ordering::Equal;
+        for i in 0..len {
+            let (a, b) = (lb[i], rb[i]);
+            if a == b {
+                continue;
+            }
+            let ord = ASCII_PRIMARY[a as usize].cmp(&ASCII_PRIMARY[b as usize]);
+            if ord != Ordering::Equal {
+                return ord;
+            }
+            if case_tie == Ordering::Equal {
+                // Only case differs for two distinct ASCII bytes with equal primary weight.
+                case_tie = if a.is_ascii_lowercase() {
+                    Ordering::Less
+                } else {
+                    Ordering::Greater
+                };
+            }
+        }
+        return lb.len().cmp(&rb.len()).then(case_tie);
+    }
     left.chars()
         .map(primary)
         .cmp(right.chars().map(primary))
@@ -207,5 +265,63 @@ mod tests {
                 "_tools", "2-deploy", "alpha", "Alpha", "api_v2", "api-v2", "beta", "Zeta"
             ]
         );
+    }
+
+    #[test]
+    fn ascii_fast_path_matches_unicode_fallback_on_all_ascii_classes() {
+        let samples = [
+            "",
+            " ",
+            "\t",
+            "_",
+            "-",
+            "/",
+            ".",
+            "0",
+            "9",
+            "a",
+            "A",
+            "z",
+            "Z",
+            "aB",
+            "Ab",
+            "ab",
+            "AB",
+            "api_v2",
+            "api-v2",
+            "api/v2",
+            "team/job-1",
+            "team/Job-1",
+            "team/job-10",
+            "~tilde",
+            "\x01ctrl",
+        ];
+        for &l in &samples {
+            for &r in &samples {
+                let reference = l
+                    .chars()
+                    .map(primary)
+                    .cmp(r.chars().map(primary))
+                    .then_with(|| {
+                        l.chars()
+                            .flat_map(char::to_lowercase)
+                            .cmp(r.chars().flat_map(char::to_lowercase))
+                    })
+                    .then_with(|| {
+                        l.chars()
+                            .zip(r.chars())
+                            .find_map(
+                                |(a, b)| match (a != b, a.is_lowercase(), b.is_lowercase()) {
+                                    (true, true, false) => Some(Ordering::Less),
+                                    (true, false, true) => Some(Ordering::Greater),
+                                    _ => None,
+                                },
+                            )
+                            .unwrap_or(Ordering::Equal)
+                    })
+                    .then_with(|| l.cmp(r));
+                assert_eq!(locale_compare(l, r), reference, "l={l:?} r={r:?}");
+            }
+        }
     }
 }

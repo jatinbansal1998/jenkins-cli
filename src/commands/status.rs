@@ -22,7 +22,9 @@ use crate::format::status::{format_status_details, format_status_summary};
 use crate::jenkins::client::JENKINS_READ_LIMIT;
 use crate::jenkins::models::BuildStatus;
 use crate::jenkins::urls::{normalize_job_url, normalize_optional_job_url};
-use crate::jobs::state::{known_stage_total, record_known_stage_total, record_recent_job};
+use crate::jobs::state::{
+    known_stage_total, record_known_stage_total, record_recent_job, record_recent_jobs,
+};
 use crate::output::{emit_json_success, print_hint, print_line, print_ok};
 use crate::session::{OutputMode, Session};
 use crate::targets::{
@@ -105,13 +107,15 @@ pub async fn show_job(
     watch: bool,
     interval: Option<&str>,
 ) -> Result<u8, CliError> {
-    record_recent_job(
-        &session.cache_dir,
-        &session.env.jenkins_url,
-        &target.job_url,
-    )
-    .await;
-    let status = session.client.get_job_status(&target.job_url).await?;
+    let ((), status) = tokio::join!(
+        record_recent_job(
+            &session.cache_dir,
+            &session.env.jenkins_url,
+            &target.job_url,
+        ),
+        session.client.get_job_status(&target.job_url),
+    );
+    let status = status?;
     if render_job_status(session, &target, &status).await.is_none() || !watch {
         return Ok(0);
     }
@@ -185,22 +189,19 @@ async fn run_interactive(
             }],
             None => resolve_job_targets(session, Some(&job_query), None, false, true).await?,
         };
-        let reads: Vec<Result<BuildStatus, CliError>> = stream::iter(&targets)
-            .map(|t| session.client.get_job_status(&t.job_url))
-            .buffered(JENKINS_READ_LIMIT)
-            .collect()
-            .await;
+        let recent_urls: Vec<&str> = targets.iter().map(|t| t.job_url.as_str()).collect();
+        let (reads, ()) = tokio::join!(
+            stream::iter(&targets)
+                .map(|t| session.client.get_job_status(&t.job_url))
+                .buffered(JENKINS_READ_LIMIT)
+                .collect::<Vec<_>>(),
+            record_recent_jobs(&session.cache_dir, &session.env.jenkins_url, &recent_urls),
+        );
         for (index, (target, read)) in targets.iter().zip(reads).enumerate() {
             if targets.len() > 1 && index > 0 {
                 print_line("");
                 print_line(&"-".repeat(60));
             }
-            record_recent_job(
-                &session.cache_dir,
-                &session.env.jenkins_url,
-                &target.job_url,
-            )
-            .await;
             let status = read?;
             let Some(build_number) = render_job_status(session, target, &status).await else {
                 continue;
@@ -260,10 +261,10 @@ async fn fetch_exact_build(
     job_url: &str,
     build_url: &str,
 ) -> Result<(BuildStatus, Option<&'static str>), CliError> {
-    record_recent_job(&session.cache_dir, &session.env.jenkins_url, job_url).await;
-    let (status, disabled) = tokio::join!(
+    let ((), status, disabled) = tokio::join!(
+        record_recent_job(&session.cache_dir, &session.env.jenkins_url, job_url),
         session.client.get_build_status(build_url),
-        read_job_disabled(ctx, session, job_url)
+        read_job_disabled(ctx, session, job_url),
     );
     Ok((status?, job_state(disabled)))
 }
@@ -288,13 +289,15 @@ async fn run_json(
             }
         }
         ResolvedTarget::Job(target) => {
-            record_recent_job(
-                &session.cache_dir,
-                &session.env.jenkins_url,
-                &target.job_url,
-            )
-            .await;
-            let status = session.client.get_job_status(&target.job_url).await?;
+            let ((), status) = tokio::join!(
+                record_recent_job(
+                    &session.cache_dir,
+                    &session.env.jenkins_url,
+                    &target.job_url,
+                ),
+                session.client.get_job_status(&target.job_url),
+            );
+            let status = status?;
             StatusJson {
                 job: target.job_label,
                 job_state: job_state(status.disabled),

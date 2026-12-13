@@ -14,6 +14,10 @@ path = "src/lib.rs"
 name = "jenkins-cli"
 path = "src/main.rs"
 
+[[bench]]
+name = "hot_paths"
+harness = false
+
 [dependencies]
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = [

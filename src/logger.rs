@@ -15,6 +15,7 @@ use crate::error::{CliError, ErrorCause};
 use crate::util::{create_private_dir, lock_mutex};
 
 const LOG_RETENTION_DAYS: i64 = 7;
+const LOG_PRUNE_STAMP: &str = ".last-log-prune";
 const REDACTED: &str = "<redacted>";
 const MAX_CAUSE_DEPTH: usize = 8;
 
@@ -22,6 +23,7 @@ pub struct Logger {
     dir: PathBuf,
     version: String,
     debug: AtomicBool,
+    wrote: AtomicBool,
     secrets: Mutex<Vec<String>>,
 }
 
@@ -31,6 +33,7 @@ impl Logger {
             dir,
             version: version.to_string(),
             debug: AtomicBool::new(false),
+            wrote: AtomicBool::new(false),
             secrets: Mutex::new(Vec::new()),
         }
     }
@@ -119,7 +122,34 @@ impl Logger {
         let path = self
             .dir
             .join(format!("{kind}-{}.log", now.format("%Y-%m-%d")));
-        open_private_append(&path)?.write_all(self.redact(payload).as_bytes())
+        open_private_append(&path)?.write_all(self.redact(payload).as_bytes())?;
+        self.wrote.store(true, Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// Prunes expired logs when this process wrote a log or when the daily
+    /// prune stamp is missing/stale for an existing config directory. Avoids a
+    /// directory scan on repeated clean exits while still enforcing the 7-day
+    /// retention window even if subsequent runs never write a log.
+    pub fn prune_old_logs_if_due(&self, now: DateTime<Utc>) {
+        let today = now.format("%Y-%m-%d").to_string();
+        let stamp_path = self.dir.join(LOG_PRUNE_STAMP);
+        let wrote = self.wrote.swap(false, Ordering::Relaxed);
+        if !wrote {
+            if !self.dir.is_dir() {
+                return;
+            }
+            if fs::read_to_string(&stamp_path)
+                .ok()
+                .is_some_and(|s| s.trim() == today)
+            {
+                return;
+            }
+        }
+        self.prune_old_logs(now);
+        if self.dir.is_dir() {
+            let _ = write_private_stamp(&stamp_path, &today);
+        }
     }
 
     pub fn prune_old_logs(&self, now: DateTime<Utc>) {
@@ -171,6 +201,28 @@ fn open_private_append(path: &Path) -> std::io::Result<fs::File> {
 #[cfg(not(unix))]
 fn open_private_append(path: &Path) -> std::io::Result<fs::File> {
     OpenOptions::new().append(true).create(true).open(path)
+}
+
+#[cfg(unix)]
+fn write_private_stamp(path: &Path, contents: &str) -> std::io::Result<()> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::other("stamp path is not a regular file"));
+    }
+    file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    file.write_all(contents.as_bytes())
+}
+
+#[cfg(not(unix))]
+fn write_private_stamp(path: &Path, contents: &str) -> std::io::Result<()> {
+    fs::write(path, contents)
 }
 
 #[cfg(test)]
@@ -244,6 +296,28 @@ mod tests {
             left,
             ["api-2026-12-04.log", "error-2026-12-03.log", "notes.log"]
         );
+    }
+
+    #[test]
+    fn daily_prune_cleans_expired_logs_without_writes_and_skips_same_day_rescans() {
+        let dir = tempfile::tempdir().unwrap();
+        let stale = dir.path().join("api-2026-12-01.log");
+        fs::write(&stale, "old").unwrap();
+        let logger = Logger::new(dir.path().to_path_buf(), "1");
+        let day1 = at(2026, 12, 10, 12);
+        // First run of the day prunes expired logs even without writing a log.
+        logger.prune_old_logs_if_due(day1);
+        assert!(!stale.exists());
+
+        // Same day without writes skips directory rescan.
+        let synthetic_old = dir.path().join("api-2026-12-02.log");
+        fs::write(&synthetic_old, "old").unwrap();
+        logger.prune_old_logs_if_due(at(2026, 12, 10, 18));
+        assert!(synthetic_old.exists());
+
+        // Next day prunes without needing a log write.
+        logger.prune_old_logs_if_due(at(2026, 12, 11, 9));
+        assert!(!synthetic_old.exists());
     }
 
     #[cfg(unix)]

@@ -2,7 +2,7 @@ import { chmod, copyFile, mkdir, mkdtemp, rename, rm } from "node:fs/promises";
 import { constants, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { loadSettings } from "../tests/integration/jenkins/load";
+import { benchSettings, loadSettings } from "../tests/integration/jenkins/load";
 
 const STARTUP_TIMEOUT_MS = 4 * 60_000;
 const DOWNLOAD_TIMEOUT_MS = 12 * 60_000;
@@ -24,6 +24,7 @@ const baseImage =
   process.env.JENKINS_TEST_IMAGE?.trim() || DEFAULT_JENKINS_TEST_IMAGE;
 const mutationMode = process.argv.includes("--mutation");
 const loadMode = process.argv.includes("--load");
+const benchMode = process.argv.includes("--bench");
 const networkOnly = process.argv.includes("--network");
 const buildErrorsOnly = process.argv.includes("--build-errors");
 const shardArgument = readArgumentValue("--shard");
@@ -101,16 +102,26 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
   });
 }
 try {
-  if (loadMode && (mutationMode || buildErrorsOnly || networkOnly)) {
+  if (
+    loadMode &&
+    (benchMode || mutationMode || buildErrorsOnly || networkOnly)
+  ) {
     throw new Error("--load cannot be combined with other test modes.");
   }
-  if (shardArgument && (loadMode || networkOnly || buildErrorsOnly)) {
+  if (benchMode && (mutationMode || buildErrorsOnly || networkOnly)) {
+    throw new Error("--bench cannot be combined with other test modes.");
+  }
+  if (
+    shardArgument &&
+    (loadMode || benchMode || networkOnly || buildErrorsOnly)
+  ) {
     throw new Error(
-      "--shard selects part of the full suite and cannot be combined with --load, --network, or --build-errors.",
+      "--shard selects part of the full suite and cannot be combined with --load, --bench, --network, or --build-errors.",
     );
   }
   const integrationTests = selectIntegrationTests();
   if (loadMode) loadSettings(process.env);
+  if (benchMode) benchSettings(process.env);
   if (process.platform === "linux" && !Bun.which("strace")) {
     throw new Error(
       "Jenkins integration requires strace for outbound connection auditing.",
@@ -244,6 +255,7 @@ try {
         : undefined,
     JENKINS_INTEGRATION_CONTAINER: containerStarted ? containerName : undefined,
     JENKINS_INTEGRATION_LOAD: loadMode ? "1" : undefined,
+    JENKINS_INTEGRATION_BENCH: benchMode ? "1" : undefined,
   };
   for (const integrationTest of integrationTests) {
     await runChecked(["bun", "test", integrationTest], {
@@ -317,6 +329,7 @@ function cleanUp(): Promise<void> {
 
 function selectIntegrationTests(): string[] {
   if (loadMode) return ["tests/integration/jenkins-load.test.ts"];
+  if (benchMode) return ["tests/integration/jenkins-bench.test.ts"];
   if (process.platform === "win32") return [WINDOWS_TESTS];
   if (networkOnly) return [NETWORK_TESTS];
   if (buildErrorsOnly)
