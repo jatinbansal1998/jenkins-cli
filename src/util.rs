@@ -398,29 +398,55 @@ mod tests {
         assert!(!acquire_refresh_marker(&marker, 60_000));
     }
 
-    #[tokio::test]
-    async fn lock_flock_async_handles_50_concurrent_writers() {
+    #[test]
+    fn lock_flock_async_handles_50_concurrent_writers() {
         let dir = tempfile::tempdir().unwrap();
         let lock_path = dir.path().join("state.flock");
         let counter_path = dir.path().join("counter");
         fs::write(&counter_path, "0").unwrap();
 
-        let mut tasks = Vec::new();
-        for _ in 0..50 {
-            let lock_path = lock_path.clone();
-            let counter_path = counter_path.clone();
-            tasks.push(tokio::spawn(async move {
-                let _guard = lock_flock_async(&lock_path, false, "locked").await.unwrap();
-                let cur: u32 = fs::read_to_string(&counter_path).unwrap().parse().unwrap();
-                // Yield while holding the lock so sibling tasks hit WouldBlock
-                // on the single-threaded test runtime and exercise retry backoff.
-                tokio::task::yield_now().await;
-                fs::write(&counter_path, (cur + 1).to_string()).unwrap();
-            }));
-        }
-        for task in tasks {
-            task.await.unwrap();
-        }
+        // Hold the lock briefly while 50 async writers start across real OS
+        // threads so every writer hits WouldBlock and exercises jittered retry
+        // backoff, without holding the flock across `.await` (which serialized
+        // 50 epoll wakeups on a single-threaded runtime and timed out on noisy
+        // CI runners).
+        let held = lock_flock(&lock_path, false, "locked").unwrap();
+        let barrier = std::sync::Barrier::new(5);
+        std::thread::scope(|scope| {
+            for chunk in [13usize, 13, 12, 12] {
+                let lock_path = &lock_path;
+                let counter_path = &counter_path;
+                let barrier = &barrier;
+                scope.spawn(move || {
+                    let rt = tokio::runtime::Builder::new_current_thread()
+                        .enable_time()
+                        .build()
+                        .unwrap();
+                    rt.block_on(async move {
+                        let mut tasks = Vec::with_capacity(chunk);
+                        for _ in 0..chunk {
+                            let lock_path = lock_path.clone();
+                            let counter_path = counter_path.clone();
+                            tasks.push(tokio::spawn(async move {
+                                let _guard =
+                                    lock_flock_async(&lock_path, false, "locked").await.unwrap();
+                                let cur: u32 =
+                                    fs::read_to_string(&counter_path).unwrap().parse().unwrap();
+                                fs::write(&counter_path, (cur + 1).to_string()).unwrap();
+                            }));
+                        }
+                        // Poll all spawned tasks once so they hit WouldBlock on `held`.
+                        tokio::task::yield_now().await;
+                        barrier.wait();
+                        for task in tasks {
+                            task.await.unwrap();
+                        }
+                    });
+                });
+            }
+            barrier.wait();
+            drop(held);
+        });
         assert_eq!(fs::read_to_string(&counter_path).unwrap(), "50");
     }
 }
