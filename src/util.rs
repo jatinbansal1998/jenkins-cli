@@ -400,22 +400,27 @@ mod tests {
 
     #[test]
     fn lock_flock_async_handles_50_concurrent_writers() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
         let dir = tempfile::tempdir().unwrap();
         let lock_path = dir.path().join("state.flock");
-        let counter_path = dir.path().join("counter");
-        fs::write(&counter_path, "0").unwrap();
+        let in_critical = Arc::new(AtomicBool::new(false));
+        let completed = Arc::new(AtomicU32::new(0));
 
         // Hold the lock briefly while 50 async writers start across real OS
         // threads so every writer hits WouldBlock and exercises jittered retry
-        // backoff, without holding the flock across `.await` (which serialized
-        // 50 epoll wakeups on a single-threaded runtime and timed out on noisy
-        // CI runners).
+        // backoff. Check mutual exclusion in memory instead of doing 50
+        // sequential file truncations inside the lock: on Azure CI runners
+        // each /tmp write takes ~35ms, so 50 serialized writes exceed the
+        // 1.5s LOCK_TIMEOUT on disk I/O rather than lock contention.
         let held = lock_flock(&lock_path, false, "locked").unwrap();
         let barrier = std::sync::Barrier::new(5);
         std::thread::scope(|scope| {
             for chunk in [13usize, 13, 12, 12] {
                 let lock_path = &lock_path;
-                let counter_path = &counter_path;
+                let in_critical = &in_critical;
+                let completed = &completed;
                 let barrier = &barrier;
                 scope.spawn(move || {
                     let rt = tokio::runtime::Builder::new_current_thread()
@@ -426,13 +431,18 @@ mod tests {
                         let mut tasks = Vec::with_capacity(chunk);
                         for _ in 0..chunk {
                             let lock_path = lock_path.clone();
-                            let counter_path = counter_path.clone();
+                            let in_critical = Arc::clone(in_critical);
+                            let completed = Arc::clone(completed);
                             tasks.push(tokio::spawn(async move {
                                 let _guard =
                                     lock_flock_async(&lock_path, false, "locked").await.unwrap();
-                                let cur: u32 =
-                                    fs::read_to_string(&counter_path).unwrap().parse().unwrap();
-                                fs::write(&counter_path, (cur + 1).to_string()).unwrap();
+                                assert!(
+                                    !in_critical.swap(true, Ordering::SeqCst),
+                                    "two writers entered the flock critical section concurrently"
+                                );
+                                std::thread::yield_now();
+                                completed.fetch_add(1, Ordering::Relaxed);
+                                in_critical.store(false, Ordering::SeqCst);
                             }));
                         }
                         // Poll all spawned tasks once so they hit WouldBlock on `held`.
@@ -447,6 +457,6 @@ mod tests {
             barrier.wait();
             drop(held);
         });
-        assert_eq!(fs::read_to_string(&counter_path).unwrap(), "50");
+        assert_eq!(completed.load(Ordering::SeqCst), 50);
     }
 }
