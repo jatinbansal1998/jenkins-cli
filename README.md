@@ -33,8 +33,10 @@ native executable. No Java or other runtime required.
 - **Safe to hand over.** A build trigger is never retried, so a lost response
   can't start a second build. Protected profiles refuse writes. Tokens stay in
   the OS keychain.
-- **Fast.** 0.69 ms startup and under 10 MiB of memory, so an agent can call it
-  hundreds of times per session. See [Performance](#performance).
+- **Fast.** 0.84 ms startup and under 10 MiB of memory even with 2,045 cached
+  jobs, so an agent can call it hundreds of times per session. See
+  [Performance](#performance) or the
+  [project site](https://jatinbansal1998.github.io/jenkins-cli/).
 
 Teach your agent to use it with the bundled [skill](skills/jenkins-cli/SKILL.md):
 
@@ -371,28 +373,29 @@ The full list of error codes and their exit codes is in
 
 Measured on `v2.0.1` (Rust) against `v1.1.1`, the last TypeScript release.
 Medians of 30 runs on a 4 vCPU AMD EPYC Linux VM against a local Jenkins
-2.568.1 (45 jobs), warm job cache, output to `/dev/null`. Wall time from
-`hyperfine -N --warmup 3`, CPU time (user + sys) from `wait4()`, peak memory
-from `/usr/bin/time -v`.
+2.568.1 with 2,045 jobs (20 team folders × 100 services, 2,002 built; 746 KB
+warm job cache), output to `/dev/null`. Wall time from `hyperfine -N --warmup 3`,
+CPU time (user + sys) from `wait4()`, peak memory from `/usr/bin/time -v`.
 
 | Command                            | Wall time, TS → Rust  | CPU time, TS → Rust   | Peak memory, TS → Rust |
 | ---------------------------------- | --------------------- | --------------------- | ---------------------- |
-| `--version` (startup)              | 15.9 → 0.69 ms (23×)  | 15.4 → 0.62 ms (25×)  | 44.3 → 5.6 MiB         |
-| `--help`                           | 53.0 → 1.42 ms (37×)  | 110.7 → 1.59 ms (70×) | 85.7 → 6.2 MiB         |
-| `list --json` (cached, no network) | 24.6 → 0.94 ms (26×)  | 40.2 → 0.94 ms (43×)  | 61.2 → 7.0 MiB         |
-| `status --job … --json`            | 35.6 → 5.26 ms (6.8×) | 55.6 → 2.54 ms (22×)  | 77.9 → 8.3 MiB         |
-| `history --job … --json`           | 36.5 → 6.20 ms (5.9×) | 48.2 → 2.79 ms (17×)  | 76.5 → 8.3 MiB         |
-| `logs --tail 200` (4.9 MB console) | 60.7 → 18.7 ms (3.2×) | 71.7 → 2.81 ms (26×)  | 83.1 → 8.1 MiB         |
-| `auth status --json`               | 26.3 → 2.72 ms (9.7×) | 39.1 → 1.87 ms (21×)  | 66.1 → 8.0 MiB         |
+| `--version` (startup)              | 19.0 → 0.84 ms (23×)  | 23.3 → 0.64 ms (37×)  | 44.7 → 5.5 MiB         |
+| `--help`                           | 66.5 → 1.69 ms (39×)  | 123.5 → 1.98 ms (63×) | 85.4 → 6.1 MiB         |
+| `list --json` (2,045 jobs, cached) | 35.9 → 4.85 ms (7.4×) | 59.7 → 4.70 ms (13×)  | 74.0 → 9.8 MiB         |
+| `status --job … --json`            | 56.6 → 10.8 ms (5.3×) | 108.5 → 4.78 ms (23×) | 87.1 → 8.0 MiB         |
+| `history --job … --json`           | 55.5 → 11.9 ms (4.7×) | 105.0 → 6.33 ms (17×) | 86.0 → 8.1 MiB         |
+| `logs --tail 200` (4.9 MB console) | 82.1 → 26.4 ms (3.1×) | 118.7 → 6.14 ms (19×) | 89.3 → 8.1 MiB         |
+| `auth status --json`               | 29.6 → 4.22 ms (7.0×) | 53.6 → 2.29 ms (24×)  | 65.6 → 7.7 MiB         |
 
 The `v2.0.1` linux-x64 binary is 12.0 MB (was 120.3 MB in `v1.1.1`) and its
 gzip tarball 5.0 MB (was 56.5 MB). Commands that call Jenkins gain less wall
-time because most of it is spent waiting on the controller: `logs` takes 19 ms
-but under 3 ms of CPU.
+time because most of it is spent waiting on the controller: `logs` takes 26 ms
+but only 6 ms of CPU.
 
 Full numbers—including cold job-cache runs, parallel build triggers, concurrent
 load throughput, and hot-path micro-benchmarks—are in
-[Performance benchmarks](docs/performance.md).
+[Performance benchmarks](docs/performance.md) and on the
+[project site](https://jatinbansal1998.github.io/jenkins-cli/#benchmarks).
 
 ### Compressed responses
 

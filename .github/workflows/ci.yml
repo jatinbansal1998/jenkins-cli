@@ -40,7 +40,7 @@ jobs:
           while IFS= read -r file; do
             case "$file" in
               "") ;;
-              docs/* | assets/* | .github/ISSUE_TEMPLATE/* | *.md) ;;
+              docs/* | assets/* | site/* | .github/ISSUE_TEMPLATE/* | .github/workflows/pages.yml | *.md) ;;
               src/* | tests/*.rs | Cargo.toml | Cargo.lock | rust-toolchain.toml | clippy.toml) rust=true ;;
               # The Rust test and keychain-handoff jobs run these too.
               scripts/run-with-linux-keyring.ts | scripts/run-bounded.ts) rust=true harness=true ;;
