@@ -9,8 +9,8 @@ console log.
 ## Test method for release comparisons
 
 Release comparisons run the published Linux x64 binaries for `v1.1.1`
-(TypeScript on Bun), `v2.0.0-rc.4` (Rust), and `v2.0.1` (Rust). Each binary is
-verified against `checksums.txt`.
+(TypeScript on Bun) and `v2.0.1` (Rust). Each binary is verified against
+`checksums.txt`.
 
 Before timed runs, each binary runs every command once to populate its job cache
 and `update-state.json`. Ten interleaved warmup rounds then warm Jenkins and
@@ -56,29 +56,29 @@ network call and emits 766 KB of JSON.
 
 The `v2.0.1` Linux x64 binary is 12.0 MB (12,011,864 bytes), down from 120.3 MB (120,256,688 bytes) in `v1.1.1`. Its gzip tarball is 5.0 MB (5,043,822 bytes), down from 56.5 MB (56,519,905 bytes).
 
-## Cold job cache: `v1.1.1` vs `v2.0.0-rc.4` vs `v2.0.1`
+## Cold job cache: `v1.1.1` vs `v2.0.1`
 
-The job cache file (`~/.cache/jenkins-cli/jobs-*.json`) is deleted before every invocation. Each command fetches all 2,045 jobs from Jenkins and rewrites the 746 KB cache. All three binaries ran interleaved in one session.
+The job cache file (`~/.cache/jenkins-cli/jobs-*.json`) is deleted before every invocation. Each command fetches all 2,045 jobs from Jenkins and rewrites the 746 KB cache. Both binaries ran interleaved in one session.
 
-On the wire, the 2,045-job response is 920 KB plain (`v1.1.1`, `v2.0.0-rc.4`) and 35.7 KB gzipped (`v2.0.1`, 26× smaller). On loopback, Jenkins spends about 15 ms compressing gzip, which adds wall time vs uncompressed `v2.0.0-rc.4` locally while saving 700+ ms over a real remote or VPN link (see the gzip table below).
+On the wire, the 2,045-job response is 920 KB plain (`v1.1.1`) and 35.7 KB gzipped (`v2.0.1`, 26× smaller). Even on loopback, `v2.0.1` cuts CPU 3.9–6.8× and peak memory 4–4.5×; over remote or VPN links, gzip saves 700+ ms (see the gzip table below).
 
 ### Wall time (ms, median and min–max)
 
-| Command                            | `v1.1.1`          | `v2.0.0-rc.4`    | `v2.0.1`         | `v1.1.1` → `v2.0.1` |
-| ---------------------------------- | ----------------- | ---------------- | ---------------- | ------------------: |
-| `list --json`                      | 60.0 (54.5–69.3)  | 35.3 (33.0–39.4) | 50.0 (46.8–59.9) |                1.2× |
-| `status --job … --json`            | 72.6 (67.9–80.4)  | 36.2 (32.6–42.5) | 51.6 (47.8–57.1) |                1.4× |
-| `history --job … --json`           | 72.7 (65.8–84.7)  | 36.4 (33.3–42.5) | 52.9 (48.2–58.2) |                1.4× |
-| `logs --tail 200` (4.9 MB console) | 93.0 (82.9–122.5) | 51.9 (47.3–60.7) | 62.5 (59.5–69.0) |                1.5× |
+| Command                            | `v1.1.1`          | `v2.0.1`         | `v1.1.1` → `v2.0.1` |
+| ---------------------------------- | ----------------- | ---------------- | ------------------: |
+| `list --json`                      | 60.0 (54.5–69.3)  | 50.0 (46.8–59.9) |                1.2× |
+| `status --job … --json`            | 72.6 (67.9–80.4)  | 51.6 (47.8–57.1) |                1.4× |
+| `history --job … --json`           | 72.7 (65.8–84.7)  | 52.9 (48.2–58.2) |                1.4× |
+| `logs --tail 200` (4.9 MB console) | 93.0 (82.9–122.5) | 62.5 (59.5–69.0) |                1.5× |
 
 ### CPU time (ms) and peak memory (MiB)
 
-| Command                            | CPU `v1.1.1` | CPU `v2.0.0-rc.4` | CPU `v2.0.1` | CPU `v1.1.1` → `v2.0.1` | RSS `v1.1.1` → `v2.0.1` |
-| ---------------------------------- | -----------: | ----------------: | -----------: | ----------------------: | ----------------------- |
-| `list --json`                      |         74.1 |              16.8 |         18.8 |                    3.9× | 74.5 → 18.4 MiB         |
-| `status --job … --json`            |        110.2 |              14.9 |         17.5 |                    6.3× | 80.9 → 18.3 MiB         |
-| `history --job … --json`           |         98.3 |              16.2 |         18.3 |                    5.4× | 80.1 → 18.4 MiB         |
-| `logs --tail 200` (4.9 MB console) |        116.4 |              15.7 |         17.1 |                    6.8× | 83.5 → 18.4 MiB         |
+| Command                            | CPU `v1.1.1` | CPU `v2.0.1` | CPU `v1.1.1` → `v2.0.1` | RSS `v1.1.1` → `v2.0.1` |
+| ---------------------------------- | -----------: | -----------: | ----------------------: | ----------------------- |
+| `list --json`                      |         74.1 |         18.8 |                    3.9× | 74.5 → 18.4 MiB         |
+| `status --job … --json`            |        110.2 |         17.5 |                    6.3× | 80.9 → 18.3 MiB         |
+| `history --job … --json`           |         98.3 |         18.3 |                    5.4× | 80.1 → 18.4 MiB         |
+| `logs --tail 200` (4.9 MB console) |        116.4 |         17.1 |                    6.8× | 83.5 → 18.4 MiB         |
 
 ## Compressed responses (gzip)
 

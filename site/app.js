@@ -48,27 +48,27 @@ const WARM_DATA = [
 const COLD_DATA = [
   {
     cmd: "list --json",
-    wall: { ts: 60.0, rc: 35.3, rs: 50.0, ratio: "1.2×" },
-    cpu: { ts: 74.1, rc: 16.8, rs: 18.8, ratio: "3.9×" },
-    rss: { ts: 74.5, rc: 16.1, rs: 18.4, ratio: "4.0×" },
+    wall: { ts: 60.0, rs: 50.0, ratio: "1.2×" },
+    cpu: { ts: 74.1, rs: 18.8, ratio: "3.9×" },
+    rss: { ts: 74.5, rs: 18.4, ratio: "4.0×" },
   },
   {
     cmd: "status --json",
-    wall: { ts: 72.6, rc: 36.2, rs: 51.6, ratio: "1.4×" },
-    cpu: { ts: 110.2, rc: 14.9, rs: 17.5, ratio: "6.3×" },
-    rss: { ts: 80.9, rc: 16.2, rs: 18.3, ratio: "4.4×" },
+    wall: { ts: 72.6, rs: 51.6, ratio: "1.4×" },
+    cpu: { ts: 110.2, rs: 17.5, ratio: "6.3×" },
+    rss: { ts: 80.9, rs: 18.3, ratio: "4.4×" },
   },
   {
     cmd: "history --json",
-    wall: { ts: 72.7, rc: 36.4, rs: 52.9, ratio: "1.4×" },
-    cpu: { ts: 98.3, rc: 16.2, rs: 18.3, ratio: "5.4×" },
-    rss: { ts: 80.1, rc: 16.2, rs: 18.4, ratio: "4.4×" },
+    wall: { ts: 72.7, rs: 52.9, ratio: "1.4×" },
+    cpu: { ts: 98.3, rs: 18.3, ratio: "5.4×" },
+    rss: { ts: 80.1, rs: 18.4, ratio: "4.4×" },
   },
   {
     cmd: "logs --tail 200",
-    wall: { ts: 93.0, rc: 51.9, rs: 62.5, ratio: "1.5×" },
-    cpu: { ts: 116.4, rc: 15.7, rs: 17.1, ratio: "6.8×" },
-    rss: { ts: 83.5, rc: 16.3, rs: 18.4, ratio: "4.5×" },
+    wall: { ts: 93.0, rs: 62.5, ratio: "1.5×" },
+    cpu: { ts: 116.4, rs: 17.1, ratio: "6.8×" },
+    rss: { ts: 83.5, rs: 18.4, ratio: "4.5×" },
   },
 ];
 
@@ -80,11 +80,9 @@ function formatVal(value, metric) {
   return `${formatted} ms`;
 }
 
-function renderChart(container, rows, metric, includeRc) {
+function renderChart(container, rows, metric) {
   const maxVal = Math.max(
-    ...rows.map((row) =>
-      Math.max(row[metric].ts, includeRc ? row[metric].rc : 0, row[metric].rs),
-    ),
+    ...rows.map((row) => Math.max(row[metric].ts, row[metric].rs)),
   );
 
   container.textContent = "";
@@ -100,16 +98,10 @@ function renderChart(container, rows, metric, includeRc) {
     const tracks = document.createElement("div");
     tracks.className = "bar-tracks";
 
-    const series = includeRc
-      ? [
-          { cls: "ts", val: item.ts },
-          { cls: "rc", val: item.rc },
-          { cls: "rs", val: item.rs },
-        ]
-      : [
-          { cls: "ts", val: item.ts },
-          { cls: "rs", val: item.rs },
-        ];
+    const series = [
+      { cls: "ts", val: item.ts },
+      { cls: "rs", val: item.rs },
+    ];
 
     for (const s of series) {
       const track = document.createElement("div");
@@ -141,10 +133,10 @@ function initCharts() {
   const warmContainer = document.getElementById("chart-warm");
   const coldContainer = document.getElementById("chart-cold");
   if (warmContainer) {
-    renderChart(warmContainer, WARM_DATA, "wall", false);
+    renderChart(warmContainer, WARM_DATA, "wall");
   }
   if (coldContainer) {
-    renderChart(coldContainer, COLD_DATA, "wall", true);
+    renderChart(coldContainer, COLD_DATA, "wall");
   }
 
   for (const group of document.querySelectorAll("[data-metric-group]")) {
@@ -160,9 +152,9 @@ function initCharts() {
           other.setAttribute("aria-pressed", String(other === btn));
         }
         if (which === "warm" && warmContainer) {
-          renderChart(warmContainer, WARM_DATA, metric, false);
+          renderChart(warmContainer, WARM_DATA, metric);
         } else if (which === "cold" && coldContainer) {
-          renderChart(coldContainer, COLD_DATA, metric, true);
+          renderChart(coldContainer, COLD_DATA, metric);
         }
       });
     }
