@@ -390,11 +390,9 @@ gzip tarball 5.0 MB (was 56.5 MB). Commands that call Jenkins gain less wall
 time because most of it is spent waiting on the controller: `logs` takes 19 ms
 but under 3 ms of CPU.
 
-With a cold job cache (cache file cleared before each run, 45 jobs on the local
-controller), `v2.0.1` is 2.8–8.1× faster than `v1.1.1` in wall time and 16–21×
-in CPU time: `list --json` 31.0 → 3.83 ms (8.1×), `status` 39.1 → 5.56 ms
-(7.0×), `history` 36.6 → 6.91 ms (5.3×), `logs --tail 200` 75.6 → 27.5 ms
-(2.8×), all at 7.9–8.1 MiB peak memory (was 70.1–82.1 MiB).
+Full numbers—including cold job-cache runs, parallel build triggers, concurrent
+load throughput, and hot-path micro-benchmarks—are in
+[Performance benchmarks](docs/performance.md).
 
 ### Compressed responses
 
