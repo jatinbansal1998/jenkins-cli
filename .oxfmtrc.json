@@ -10,6 +10,7 @@
     "*.lock",
     ".github/workflows/**",
     "target",
-    "tests/fixtures"
+    "tests/fixtures",
+    "site/google*.html"
   ]
 }
