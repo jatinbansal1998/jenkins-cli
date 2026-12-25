@@ -84,7 +84,7 @@
           "@context": "https://schema.org",
           "@type": "VideoObject",
           "name": "Watch an agent do four Jenkins tasks",
-          "description": "Real Claude Code sessions on Sonnet 5.6, trimmed and sped up. No sound. Shows Jenkinsfile line 23 rejected, shop/checkout-api fixed and green at 46 s, running and queued builds, and a production deploy approved and passing.",
+          "description": "Real Claude Code sessions on Sonnet 5.6, trimmed and sped up. No sound. Shows Jenkinsfile line 23 rejected, a failed shop/checkout-api build fixed, running and queued builds, and a production deploy approved and passing.",
           "thumbnailUrl": "https://jatinbansal1998.github.io/jenkins-cli/media/jenkins-cli-demo-poster.webp",
           "contentUrl": "https://jatinbansal1998.github.io/jenkins-cli/media/jenkins-cli-demo.mp4",
           "uploadDate": "2026-12-25T00:00:00Z",
@@ -151,8 +151,9 @@
 
         <div class="session" data-tabs="session">
           <p class="wrap line-label" id="line-label">
-            One example: a failed build goes green in 46 seconds
+            A real example: Claude Code fixes a failed build
           </p>
+          <p class="wrap line-hint">Pick a step to see what Claude ran.</p>
           <div class="line">
             <div
               class="wrap line-stops"
@@ -165,11 +166,11 @@
                 role="tab"
                 id="stop-ask"
                 data-state="red"
-                aria-selected="false"
-                tabindex="-1"
+                aria-selected="true"
+                tabindex="0"
                 data-panel="moment-ask"
               >
-                <span>Ask <time>0:00</time></span>
+                You ask
               </button>
               <button
                 type="button"
@@ -181,7 +182,7 @@
                 tabindex="-1"
                 data-panel="moment-find"
               >
-                <span>Find <time>0:06</time></span>
+                <span>Finds <span class="roomy">the </span>stage</span>
               </button>
               <button
                 type="button"
@@ -189,11 +190,11 @@
                 role="tab"
                 id="stop-read"
                 data-state="red"
-                aria-selected="true"
-                tabindex="0"
+                aria-selected="false"
+                tabindex="-1"
                 data-panel="moment-read"
               >
-                <span>Read <time>0:09</time></span>
+                <span>Reads <span class="roomy">the </span>log</span>
               </button>
               <button
                 type="button"
@@ -205,7 +206,7 @@
                 tabindex="-1"
                 data-panel="moment-fix"
               >
-                <span>Fix <time>0:28</time></span>
+                <span>Fixes <span class="roomy">the </span>code</span>
               </button>
               <button
                 type="button"
@@ -217,17 +218,12 @@
                 tabindex="-1"
                 data-panel="moment-build"
               >
-                <span>Build <time>0:46</time></span>
+                Build passes
               </button>
             </div>
           </div>
           <div class="wrap">
-            <div
-              role="tabpanel"
-              id="moment-ask"
-              aria-labelledby="stop-ask"
-              hidden="until-found"
-            >
+            <div role="tabpanel" id="moment-ask" aria-labelledby="stop-ask">
               <div class="moment">
                 <p class="ask">
                   The last shop/checkout-api build on Jenkins failed. Find out
@@ -245,7 +241,7 @@
               <div class="moment">
                 <pre
                   tabindex="0"
-                ><code><b>jenkins-cli history --job shop/checkout-api --limit 8 --json</b>
+                ><code><b>jenkins-cli history <span class="flag">--job</span> shop/checkout-api <span class="flag">--limit</span> 8 <span class="flag">--json</span></b>
 
 "number": 4, <b class="r">"result": "FAILURE"</b>, …
 "author": "tom", …
@@ -256,16 +252,21 @@
                 </h2>
               </div>
             </div>
-            <div role="tabpanel" id="moment-read" aria-labelledby="stop-read">
+            <div
+              role="tabpanel"
+              id="moment-read"
+              aria-labelledby="stop-read"
+              hidden="until-found"
+            >
               <div class="moment">
                 <pre
                   tabindex="0"
-                ><code><b>jenkins-cli logs --job shop/checkout-api --build 4 --failed --plain</b>
+                ><code><b>jenkins-cli logs <span class="flag">--job</span> shop/checkout-api <span class="flag">--build</span> 4 <span class="flag">--failed</span> <span class="flag">--plain</span></b>
 
 <b class="r">FAIL  CartTest.discountIsRoundedOnce
       expected 90.05 but was 90.06</b>
-      at CartTest.discountIsRoundedOnce(CartTest.java:27)
-PASS  CartTest.emptyCartIsZero</code></pre>
+<span class="roomy">      at CartTest.discountIsRoundedOnce(CartTest.java:27)
+</span>PASS  CartTest.emptyCartIsZero</code></pre>
                 <h2>
                   Claude got one stage's log instead of the whole build's.
                 </h2>
@@ -295,7 +296,7 @@ PASS  CartTest.emptyCartIsZero</code></pre>
               <div class="moment">
                 <pre
                   tabindex="0"
-                ><code><b>jenkins-cli build shop/checkout-api --watch --json</b>
+                ><code><b>jenkins-cli build shop/checkout-api <span class="flag">--watch</span> <span class="flag">--json</span></b>
 
 { "ok": true, "command": "build", "data": {
     "job": "shop/checkout-api", …
@@ -335,9 +336,9 @@ PASS  CartTest.emptyCartIsZero</code></pre>
             </video>
             <figcaption id="demo-summary">
               Real Claude Code sessions on Sonnet 5.6, trimmed and sped up. No
-              sound. Shows Jenkinsfile line 23 rejected, shop/checkout-api fixed
-              and green at 46 s, running and queued builds, and a production
-              deploy approved and passing.
+              sound. Shows Jenkinsfile line 23 rejected, a failed
+              shop/checkout-api build fixed, running and queued builds, and a
+              production deploy approved and passing.
             </figcaption>
           </figure>
         </div>
