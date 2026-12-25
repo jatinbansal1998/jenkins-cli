@@ -1,100 +1,222 @@
 /* global document, window, location, requestAnimationFrame */
 
-// Verbatim from the recorded session, cut to the fields and lines that matter.
-// `at` is when a step is on screen (video seconds); `clock` is the session time
-// it covers. In `out`, [r]…[/] is red, [g]…[/] green and [b]…[/] bright.
-const STEPS = [
+// The script is in shots, in video seconds. Commands and output are verbatim
+// from four recorded Claude Code sessions, cut to the fields and lines that
+// matter; … marks a cut. `clock` is the session time a shot covers.
+// In text, [r]…[/] is red, [g]…[/] green and [b]…[/] bright.
+const HOOK = { at: [0, 3.5] };
+const COMMANDS = { at: [31.8, 34.9] };
+const END = { at: [34.9, 38.8] };
+const DURATION = 38.8;
+
+const FIX = {
+  job: "shop/checkout-api",
+  stages: ["Checkout", "Build", "Unit tests", "Package", "Deploy staging"],
+};
+const FAILED = ["ok", "ok", "failed", "pending", "pending"];
+
+const SHOTS = [
   {
-    who: "You, to Claude Code",
-    type: "The last shop/checkout-api build on Jenkins failed. Find out why, fix it, push, and get me a green build.",
-    at: [2.9, 6.9],
-    clock: [0, 0],
-    typing: 2.4,
-    caption: "Ask Claude Code to fix it.",
-  },
-  {
-    who: "Claude runs ",
-    type: "jenkins-cli history --job shop/checkout-api --limit 8 --json",
-    at: [6.9, 11.7],
-    clock: [0, 6.2],
-    caption: "One call finds the failed stage and commit.",
-    out: [
-      '{ [b]"ok": true[/], "command": "history", "data": [{',
-      '    "number": 4, [r]"result": "FAILURE"[/], …',
-      '    "changes": [{ … "author": [b]"tom"[/], …',
-      '      "message": [b]"Show the discount on each receipt line"[/] }], …',
-      '    "failure": { [r]"stageName": "Unit tests"[/],',
-      '      "stepName": "Shell Script",',
-      '      "reason": "script returned exit code 1" }, … }, … ] }',
+    at: [3.5, 8.8],
+    job: "shop/checkout-api",
+    status: [[0, "Jenkinsfile, not pushed", "muted"]],
+    stages: ["Build", "Unit tests", "Package", "Smoke test", "Deploy staging"],
+    states: [
+      [0, ["pending", "pending", "pending", "pending", "pending"]],
+      [2.4, ["pending", "pending", "pending", "failed", "pending"]],
+    ],
+    caption: "Check a Jenkinsfile before pushing.",
+    clock: [1, 8],
+    blocks: [
+      { at: 0.2, ask: "Check my Jenkinsfile before I push." },
+      { at: 1.5, run: "jenkins-cli lint Jenkinsfile --json" },
+      {
+        at: 2.3,
+        out: [
+          '{ "ok": true, "command": "lint", "data": { … [r]"valid": false[/],',
+          '    "errors": [{ [r]"message": "Unknown stage section \\"step\\". …"[/],',
+          '      [b]"line": 23[/], "column": 5 }, … ] } }',
+        ],
+      },
     ],
   },
   {
-    who: "Claude runs ",
-    type: "jenkins-cli logs --job shop/checkout-api --build 4 --failed --plain",
-    at: [11.7, 16.1],
-    clock: [6.2, 9.5],
+    ...FIX,
+    at: [8.8, 11.6],
+    status: [[0, "#4 failed", "red"]],
+    states: [[0, FAILED]],
+    caption: "Ask Claude Code to fix a failed build.",
+    blocks: [
+      {
+        at: 0.1,
+        ask: "The last shop/checkout-api build on Jenkins failed. Find out why, fix it, push, and get me a green build.",
+      },
+    ],
+  },
+  {
+    ...FIX,
+    at: [11.6, 14.6],
+    status: [[0, "#4 failed", "red"]],
+    states: [[0, FAILED]],
+    caption: "Finds the failing stage and commit.",
+    clock: [0, 6],
+    blocks: [
+      {
+        at: 0,
+        run: "jenkins-cli history --job shop/checkout-api --limit 8 --json",
+      },
+      {
+        at: 0.6,
+        out: [
+          '{ … "number": 4, … [r]"result": "FAILURE"[/], …',
+          '    "changes": [{ … "author": [b]"tom"[/], …',
+          '      "message": [b]"Show the discount on each receipt line"[/] }], …',
+          '    "failure": { [r]"stageName": "Unit tests"[/], … }, … }',
+        ],
+      },
+    ],
+  },
+  {
+    ...FIX,
+    at: [14.6, 17.6],
+    status: [[0, "#4 failed", "red"]],
+    states: [[0, FAILED]],
     caption: "Reads only the failing stage's log.",
-    out: [
-      "+ java -cp build/classes TestRunner",
-      "[r]FAIL  CartTest.discountIsRoundedOnce[/]",
-      "[r]      expected 90.05 but was 90.06[/]",
-      "      at CartTest.discountIsRoundedOnce(CartTest.java:27)",
-      "PASS  CartTest.emptyCartIsZero",
-      "PASS  CartTest.subtotalAddsQuantities",
-      "PASS  CartTest.totalWithoutDiscount",
+    clock: [6, 9],
+    blocks: [
+      {
+        at: 0,
+        run: "jenkins-cli logs --job shop/checkout-api --build 4 --failed --plain",
+      },
+      {
+        at: 0.6,
+        out: [
+          "[r]FAIL  CartTest.discountIsRoundedOnce[/]",
+          "[r]      expected 90.05 but was 90.06[/]",
+          "      at CartTest.discountIsRoundedOnce(CartTest.java:27)",
+          "PASS  CartTest.emptyCartIsZero",
+        ],
+      },
     ],
   },
   {
-    who: "Claude edits ",
-    type: "src/Cart.java",
-    at: [16.1, 20.1],
-    clock: [9.5, 28.5],
-    wide: true,
-    caption: "Claude fixes Cart.java and pushes.",
-    out: [
-      "  public BigDecimal total() { …",
-      "[r]-   return lines.stream()[/]",
-      "[r]-       .map(line -> line.unitPrice().multiply(BigDecimal.valueOf(line.quantity())))[/]",
-      "[r]-       .map(amount -> amount.multiply(factor).setScale(2, RoundingMode.HALF_UP))[/]",
-      "[r]-       .reduce(BigDecimal.ZERO.setScale(2), BigDecimal::add);[/]",
-      "[g]+   return subtotal().multiply(factor).setScale(2, RoundingMode.HALF_UP);[/]",
-      "  }",
+    ...FIX,
+    at: [17.6, 21.6],
+    status: [
+      [0, "#4 failed", "red"],
+      [1.4, "#5 running", "amber"],
+      [3.2, "#5 passed", "green"],
+    ],
+    // Stage times are build #5's own, scaled to fit.
+    states: [
+      [0, FAILED],
+      [1.4, ["running", "pending", "pending", "pending", "pending"]],
+      [1.5, ["ok", "running", "pending", "pending", "pending"]],
+      [2.2, ["ok", "ok", "running", "pending", "pending"]],
+      [2.6, ["ok", "ok", "ok", "running", "pending"]],
+      [2.85, ["ok", "ok", "ok", "ok", "running"]],
+      [3.2, ["ok", "ok", "ok", "ok", "ok"]],
+    ],
+    caption: "Fixes Cart.java and watches build 5 pass.",
+    clock: [22, 46, 3.2],
+    blocks: [
+      { at: 0, who: "Claude edits", run: "src/Cart.java" },
+      {
+        at: 0.35,
+        wide: true,
+        out: [
+          "[r]-  .map(amount -> amount.multiply(factor).setScale(2, RoundingMode.HALF_UP))[/]",
+          "[r]-  .reduce(BigDecimal.ZERO.setScale(2), BigDecimal::add);[/]",
+          "[g]+  return subtotal().multiply(factor).setScale(2, RoundingMode.HALF_UP);[/]",
+        ],
+      },
+      { at: 1.3, run: "jenkins-cli build shop/checkout-api --watch --json" },
+      {
+        at: 3.2,
+        out: ['{ … "buildNumber": 5, … [g]"result": "SUCCESS"[/] } }'],
+      },
     ],
   },
   {
-    who: "Claude runs ",
-    type: "jenkins-cli build shop/checkout-api --watch --json",
-    at: [20.1, 26.4],
-    clock: [28.5, 46],
-    outAt: 4.4,
-    caption: "Starts build 5 and waits for the result.",
-    out: [
-      '{ [b]"ok": true[/], "command": "build", "data": {',
-      '    "job": "shop/checkout-api", …',
-      '    "buildNumber": [b]5[/], "queued": false,',
-      '    [g]"result": "SUCCESS"[/] } }',
+    at: [21.6, 26.6],
+    job: "Jenkins",
+    status: [
+      [0, "", "muted"],
+      [2.2, "1 running, 2 waiting", "amber"],
+    ],
+    // Three separate jobs, so no line joins them.
+    loose: true,
+    stages: ["checkout-load-test", "deploy-staging", "nightly-backup"],
+    states: [
+      [0, ["pending", "pending", "pending"]],
+      [2.2, ["running", "pending", "pending"]],
+    ],
+    caption: "Check running builds and the queue.",
+    clock: [1, 7],
+    blocks: [
+      { at: 0.2, ask: "What is running, and what is stuck in the queue?" },
+      {
+        at: 1.4,
+        run: "jenkins-cli run --json; … jenkins-cli queue --json; …",
+      },
+      {
+        at: 2.2,
+        out: [
+          '{ … [b]"fullJobName": "platform/checkout-load-test"[/], "number": 2, … }',
+          '{ … "jobName": "part of platform » deploy-staging #2", …',
+          '    "reason": [b]"Waiting for next available executor"[/], … }',
+        ],
+      },
+    ],
+  },
+  {
+    at: [26.6, 31.8],
+    job: "shop/checkout-release",
+    status: [
+      [0, "#1 waiting for approval", "amber"],
+      [2.5, "#1 deploying", "amber"],
+      [3.7, "#1 passed", "green"],
+    ],
+    stages: ["Checkout", "Build", "Unit tests", "Package", "Deploy production"],
+    states: [
+      [0, ["ok", "ok", "ok", "ok", "waiting"]],
+      [2.5, ["ok", "ok", "ok", "ok", "running"]],
+      [3.7, ["ok", "ok", "ok", "ok", "ok"]],
+    ],
+    caption: "Approve a waiting Pipeline step.",
+    clock: [1, 25, 3.7],
+    blocks: [
+      { at: 0.2, ask: "Approve the waiting shop/checkout-release step." },
+      {
+        at: 1.5,
+        run: "jenkins-cli input approve --job shop/checkout-release … --yes --json",
+      },
+      {
+        at: 2.4,
+        out: [
+          '{ "ok": true, … [g]"disposition": "approved"[/], …',
+          '    "message": [b]"Deploy checkout-api to production?"[/] } } }',
+        ],
+      },
     ],
   },
 ];
 
-const STAGES = ["Checkout", "Build", "Unit tests", "Package", "Deploy staging"];
-// Real stage durations of build #5, in milliseconds.
-const STAGE_MS = [277, 4764, 2531, 1580, 2180];
+const HERO_STAGES = ["Checkout", "Build", "Unit tests", "Package", "Deploy"];
+const HERO_LIVE = ["ok", "ok", "ok", "running", "pending"];
+const ALL_OK = ["ok", "ok", "ok", "ok", "ok"];
 
-// docs/performance.md, "Official Java CLI": default (WebSocket) mode.
-const RACES = [
-  { name: "Check the login", java: 597, ours: 14.7 },
-  { name: "Read the last 200 lines of a 4.9 MB log", java: 618, ours: 59.9 },
-  { name: "Read a job's configuration", java: 564, ours: 17.9 },
-];
-
-const HERO_END = 2.9;
-const RERUN = STEPS[4].at[0] + 1.5;
-const RERUN_LENGTH = 2.7;
-const WIN = 26.4;
-const BENCH = 29.8;
-const END = 36.4;
-const DURATION = 40;
+const COLORS = {
+  red: "#ff8a8d",
+  amber: "#f5a524",
+  green: "#4cc38a",
+  muted: "#a0aabb",
+};
+const FILL = { ok: "#30a46c", failed: "#e5484d" };
+const MARK = {
+  ok: "M-15 1L-4 12L16 -11",
+  failed: "M-12 -12L12 12M12 -12L-12 12",
+};
 
 const $ = (id) => document.getElementById(id);
 const clamp = (x, lo = 0, hi = 1) => Math.min(hi, Math.max(lo, x));
@@ -105,11 +227,14 @@ const inOut = (x) => {
 };
 const mix = (a, b, k) => a + (b - a) * k;
 /** 0 before `from`, 1 while shown, 0 after `to`. */
-const shown = (t, from, to, fade = 0.3) =>
+const shown = (t, [from, to], fade = 0.25) =>
   Math.min(ease((t - from) / fade), 1 - clamp((t - to + fade) / fade));
+/** The last [time, …] entry that has started. */
+const current = (entries, local) =>
+  entries.findLast(([at]) => local >= at) ?? entries[0];
 
-function markup(line) {
-  return line
+function markup(text) {
+  return text
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")
     .replaceAll("[r]", '<b class="r">')
@@ -118,173 +243,189 @@ function markup(line) {
     .replaceAll("[/]", "</b>");
 }
 
-function buildSteps() {
-  for (const step of STEPS) {
-    const el = document.createElement("div");
-    el.className = step.out ? "step mono" : "step prompt";
-    const lines = (step.out ?? []).map((line) => `<div>${markup(line)}</div>`);
-    el.innerHTML = `<div class="cmd-line ${step.out ? "cmd" : ""}"><span class="who">${step.who}</span><span class="typed"></span><i class="caret"></i></div><div class="out ${step.wide ? "wide" : ""}">${lines.join("")}</div>`;
-    $("steps").append(el);
-    step.el = el;
+function blockHtml({ ask, run, who = "Claude runs", out, wide }) {
+  if (ask) {
+    return `<div class="ask"><span class="who">You</span>${markup(ask)}</div>`;
   }
-}
-
-function buildRaces() {
-  RACES.forEach((race, i) => {
-    const el = document.createElement("div");
-    el.className = "race";
-    el.style.top = `${196 + i * 200}px`;
-    el.innerHTML = `<h3>${race.name}</h3>
-      <div class="lane"><span>jenkins-cli.jar</span><i></i><span></span></div>
-      <div class="lane ours"><span>jenkins-cli</span><i></i><span></span></div>`;
-    $("bench").append(el);
-    race.el = el;
-  });
-}
-
-/** Each stage of the build on screen: pending, running (with progress), ok, failed or skipped. */
-function stageStates(t) {
-  if (t >= RERUN - 0.3) {
-    const total = STAGE_MS.reduce((a, b) => a + b, 0);
-    let start = RERUN;
-    return STAGE_MS.map((ms) => {
-      const length = (ms / total) * RERUN_LENGTH;
-      const k = (t - start) / length;
-      start += length;
-      if (k >= 1) return { state: "ok", since: t - start };
-      return { state: k > 0 ? "running" : "pending", since: k * length };
-    });
+  if (run) {
+    return `<div class="cmd mono"><span class="who">${who} </span>${markup(run)}</div>`;
   }
-  const times = [0.25, 0.55, 1.05];
-  return STAGES.map((_, i) => {
-    if (i > 2) return { state: "skipped", since: 0 };
-    const since = t - times[i];
-    if (since < 0) return { state: "pending", since };
-    return { state: i === 2 ? "failed" : "ok", since };
-  });
+  const lines = out.map((line) => `<div>${markup(line)}</div>`).join("");
+  return `<div class="out mono ${wide ? "wide" : ""}">${lines}</div>`;
 }
 
-const FILL = { ok: "#30a46c", failed: "#e5484d" };
+for (const shot of SHOTS) {
+  const el = document.createElement("div");
+  el.className = "shot";
+  el.innerHTML = shot.blocks.map(blockHtml).join("");
+  $("shots").append(el);
+  shot.el = el;
+}
 
-function drawPipe(t, x, y, scale) {
-  const gap = 290;
-  const left = 800 - 2 * gap;
-  const states = stageStates(t);
-  let svg = `<path d="M${left} 60H${left + 4 * gap}" stroke="#3a4150" stroke-width="12"/>`;
-  states.forEach(({ state, since }, i) => {
-    const cx = left + i * gap;
-    const pop = 1 + 0.22 * Math.max(0, 1 - since / 0.35);
-    if (state === "ok" || state === "failed") {
-      const mark =
-        state === "ok" ? "M-15 1L-4 12L16 -11" : "M-12 -12L12 12M12 -12L-12 12";
-      svg += `<g transform="translate(${cx} 60) scale(${pop})"><circle r="38" fill="${FILL[state]}"/><path d="${mark}" fill="none" stroke="#0d0f13" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/></g>`;
-    } else if (state === "running") {
-      svg += `<g transform="translate(${cx} 60)"><circle r="32" fill="#0d0f13" stroke="#5a4316" stroke-width="12"/><circle r="32" fill="none" stroke="#f5a524" stroke-width="12" stroke-dasharray="70 132" transform="rotate(${t * 420})"/></g>`;
-    } else {
-      svg += `<circle cx="${cx}" cy="60" r="32" fill="#0d0f13" stroke="#3a4150" stroke-width="12"/>`;
+/** When each stop took its present state, so it can pop once. */
+function stopsAt(entries, local) {
+  const [at, states] = current(entries, local);
+  return states.map((state, i) => {
+    let since = at;
+    for (const [earlier, list] of entries.toReversed()) {
+      if (earlier > at) continue;
+      if (list[i] !== state) break;
+      since = earlier;
     }
-    const dim = state === "pending" || state === "skipped";
-    svg += `<text x="${cx}" y="150" text-anchor="middle" font-size="36" font-weight="600" letter-spacing="-0.5" fill="${dim ? "#7d879b" : state === "failed" ? "#ff8a8d" : "#f2f4f8"}">${STAGES[i]}</text>`;
+    return { state, age: local - since };
+  });
+}
+
+const ring = (stroke) =>
+  `<circle r="32" fill="#0d0f13" stroke="${stroke}" stroke-width="12"/>`;
+
+function stopSvg({ state, age }, t) {
+  const pop = 1 + 0.22 * Math.max(0, 1 - age / 0.35);
+  if (FILL[state]) {
+    return `<g transform="scale(${pop})"><circle r="38" fill="${FILL[state]}"/><path d="${MARK[state]}" fill="none" stroke="#0d0f13" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/></g>`;
+  }
+  if (state === "running") {
+    return `${ring("#5a4316")}<circle r="32" fill="none" stroke="#f5a524" stroke-width="12" stroke-dasharray="70 132" transform="rotate(${t * 420})"/>`;
+  }
+  if (state === "waiting") {
+    const glow = 0.5 + 0.5 * Math.cos(t * 5);
+    return `${ring("#f5a524")}<circle r="${mix(8, 14, glow)}" fill="#f5a524"/>`;
+  }
+  return ring("#3a4150");
+}
+
+function drawPipe({ stops, labels, labelAlpha = 1, alpha, loose, t, x, y, k }) {
+  const count = labels.length;
+  const gap = loose ? 460 : 290;
+  const left = 800 - ((count - 1) * gap) / 2;
+  let svg = loose
+    ? ""
+    : `<path d="M${left} 60H${left + (count - 1) * gap}" stroke="#3a4150" stroke-width="12"/>`;
+  stops.forEach((stop, i) => {
+    const cx = left + i * gap;
+    const color =
+      stop.state === "pending"
+        ? "#8a94a8"
+        : stop.state === "failed"
+          ? COLORS.red
+          : "#f2f4f8";
+    svg += `<g transform="translate(${cx} 60)">${stopSvg(stop, t)}</g>
+      <text x="${cx}" y="150" text-anchor="middle" font-size="36" font-weight="600" letter-spacing="-0.5" opacity="${labelAlpha}" fill="${color}">${labels[i]}</text>`;
   });
   $("pipe").innerHTML = svg;
-  $("pipe").style.transform = `translate(${x}px, ${y}px) scale(${scale})`;
+  $("pipe").style.opacity = alpha;
+  $("pipe").style.transform = `translate(${x}px, ${y}px) scale(${k})`;
 }
 
-function drawSteps(t) {
-  for (const step of STEPS) {
-    const [from, to] = step.at;
-    const local = t - from;
-    const visible = shown(t, from, to, 0.25);
-    step.el.style.opacity = visible;
-    if (visible === 0) continue;
-    step.el.style.transform = `translateY(${mix(26, 0, ease(local / 0.4))}px)`;
-    const typing = step.typing ?? 0.75;
-    const typed = Math.round(clamp((local - 0.2) / typing) * step.type.length);
-    step.el.querySelector(".typed").textContent = step.type.slice(0, typed);
-    const waiting = step.outAt ?? typing + 0.45;
-    step.el.querySelector(".caret").style.opacity = local < waiting ? 1 : 0;
-    [...step.el.querySelectorAll(".out > div")].forEach((line, i) => {
-      line.style.opacity = ease((local - waiting - i * 0.07) / 0.2);
+const HERO = { x: 0, y: 440, k: 1 };
+const STRIP = { x: 366, y: 66, k: 0.74 };
+
+function drawHero(t) {
+  const start = shown(t, [-1, HOOK.at[1] - 0.5], 0.3);
+  const end = ease((t - END.at[0]) / 0.4);
+  const visible = Math.max(start, end);
+  $("hero").style.opacity = visible;
+  // The install line leaves before the loop, so the last frame is the first.
+  $("install").style.opacity = shown(t, [END.at[0] + 0.2, DURATION - 0.1], 0.4);
+
+  if (t < HOOK.at[1]) {
+    const k = inOut((t - HOOK.at[1] + 0.7) / 0.7);
+    const moved = k > 0.5;
+    drawPipe({
+      stops: (moved ? SHOTS[0].states[0][1] : HERO_LIVE).map((state) => ({
+        state,
+        age: 9,
+      })),
+      labels: moved ? SHOTS[0].stages : HERO_STAGES,
+      labelAlpha: Math.abs(1 - 2 * k),
+      alpha: 1,
+      t,
+      x: mix(HERO.x, STRIP.x, k),
+      y: mix(HERO.y, STRIP.y, k),
+      k: mix(HERO.k, STRIP.k, k),
+    });
+  } else if (t >= END.at[0]) {
+    const local = t - END.at[0];
+    const live = [
+      [0, ALL_OK],
+      [DURATION - END.at[0] - 0.35, HERO_LIVE],
+    ];
+    drawPipe({
+      stops: stopsAt(live, local),
+      labels: HERO_STAGES,
+      alpha: end,
+      t,
+      ...HERO,
     });
   }
 }
 
-function drawClock(t) {
-  const step = STEPS.find(({ at }) => t >= at[0] && t < at[1]);
-  $("clock").style.opacity = shown(t, STEPS[1].at[0], WIN, 0.25);
-  const [from, to] = step?.clock ?? [0, 0];
-  const k = step
-    ? (t - step.at[0]) / (step.outAt ?? step.at[1] - step.at[0])
-    : 0;
-  const s = Math.floor(mix(from, to, clamp(k)));
-  $("time").textContent = `0:${String(s).padStart(2, "0")}`;
-  $("caption").textContent = step?.caption ?? "";
-  $("caption").style.opacity = step
-    ? shown(t, step.at[0], step.at[1], 0.25)
-    : 0;
+function drawShots(t) {
+  const shot = SHOTS.find(({ at }) => t >= at[0] && t < at[1]);
+  for (const { el } of SHOTS) el.style.opacity = 0;
+  $("job").style.opacity = 0;
+  $("clock").style.opacity = 0;
+  $("caption").style.opacity = 0;
+  if (!shot) return;
+
+  const index = SHOTS.indexOf(shot);
+  const local = t - shot.at[0];
+  const alpha = shown(t, shot.at);
+  shot.el.style.opacity = alpha;
+  shot.blocks.forEach((block, i) => {
+    const el = shot.el.children[i];
+    const k = ease((local - block.at) / 0.35);
+    el.style.opacity = k;
+    el.style.transform = `translateY(${mix(18, 0, k)}px)`;
+  });
+
+  // The strip only fades where the next shot shows a different pipeline.
+  const same = (other) => other?.stages.join() === shot.stages.join();
+  const from = same(SHOTS[index - 1]) || index === 0 ? -1 : shot.at[0];
+  const to = same(SHOTS[index + 1]) ? DURATION : shot.at[1];
+  const stripAlpha = shown(t, [from, to]);
+  drawPipe({
+    stops: stopsAt(shot.states, local),
+    labels: shot.stages,
+    loose: shot.loose,
+    alpha: stripAlpha,
+    t,
+    ...STRIP,
+  });
+  $("job").style.opacity = index === 0 ? alpha : stripAlpha;
+  $("job").children[0].textContent = shot.job;
+  const [, status, color] = current(shot.status, local);
+  $("status").textContent = status;
+  $("status").style.color = COLORS[color];
+
+  $("caption").textContent = shot.caption;
+  $("caption").style.opacity = alpha;
+  if (shot.clock) {
+    const [a, b, by = shot.at[1] - shot.at[0] - 1.2] = shot.clock;
+    const s = Math.floor(mix(a, b, clamp(local / by)));
+    $("time").textContent = `0:${String(s).padStart(2, "0")}`;
+    $("clock").style.opacity = alpha;
+  }
 }
 
-const seconds = (ms) =>
-  ms >= 100 ? `${(ms / 1000).toFixed(2)} s` : `${ms.toFixed(1)} ms`;
-
-function drawBench(t) {
-  $("bench").style.opacity = shown(t, BENCH, END);
-  let start = BENCH + 0.7;
-  const longest = Math.max(...RACES.map(({ java }) => java));
-  for (const race of RACES) {
-    const elapsed = (t - start) * 1000;
-    race.el.style.opacity = ease((elapsed + 350) / 300);
-    const [java, ours] = race.el.querySelectorAll(".lane");
-    for (const [lane, ms] of [
-      [java, race.java],
-      [ours, race.ours],
-    ]) {
-      lane.children[1].style.width = `${Math.max(elapsed > 0 ? 6 : 0, (clamp(elapsed, 0, ms) / longest) * 860)}px`;
-      const times = Math.round(race.java / race.ours);
-      lane.children[2].textContent =
-        elapsed < ms
-          ? ""
-          : lane === ours
-            ? `${seconds(ms)}, ${times}× faster`
-            : seconds(ms);
-    }
-    start += race.java / 1000 + 0.45;
-  }
+function drawCommands(t) {
+  const alpha = shown(t, COMMANDS.at);
+  $("commands").style.opacity = alpha;
+  if (alpha === 0) return;
+  $("pipe").style.opacity = 0;
+  [...$("commands").querySelectorAll("li")].forEach((el, i) => {
+    const k = ease((t - COMMANDS.at[0] - 0.15 - i * 0.05) / 0.3);
+    el.style.opacity = k;
+    el.style.transform = `translateY(${mix(14, 0, k)}px)`;
+  });
 }
 
 function render(t) {
-  const shrink = inOut((t - HERO_END + 0.5) / 0.7);
-  const grow = inOut((t - WIN + 0.1) / 0.7);
-  const k = shrink - grow;
-  drawPipe(t, mix(0, 392, k), mix(454, 66, k), mix(1, 0.74, k));
-  $("pipe").style.opacity = 1 - clamp((t - BENCH + 0.3) / 0.3);
-
-  $("headline").style.top = "256px";
-  $("headline").textContent =
-    t < WIN ? "A Jenkins build failed." : "Green in 46 seconds.";
-  $("headline").style.opacity =
-    t < WIN
-      ? 1 - ease((t - HERO_END + 0.5) / 0.25)
-      : shown(t, WIN + 0.3, BENCH);
-
-  const rerun = t >= RERUN - 0.3;
-  const done = t >= RERUN + RERUN_LENGTH;
-  $("job").style.opacity = shown(t, HERO_END + 0.1, WIN, 0.25);
-  $("result").textContent = rerun
-    ? done
-      ? "#5 passed"
-      : "#5 running"
-    : "#4 failed";
-  $("result").style.color = rerun ? (done ? "#4cc38a" : "#f5a524") : "#ff8a8d";
-
-  drawSteps(t);
-  drawClock(t);
-  drawBench(t);
-  $("end").style.opacity = ease((t - END) / 0.4);
+  drawShots(t);
+  drawHero(t);
+  drawCommands(t);
 }
 
-buildSteps();
-buildRaces();
 render(0);
 window.demo = { render, duration: DURATION };
 

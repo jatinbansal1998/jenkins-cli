@@ -83,12 +83,12 @@
         {
           "@context": "https://schema.org",
           "@type": "VideoObject",
-          "name": "One example: a failed build goes green in 46 seconds",
-          "description": "Real Claude Code session on Sonnet 5.6 against a throwaway Jenkins, trimmed and sped up. No sound. A separate race at the end times a login check, last 200 log lines, and job configuration read against jenkins-cli.jar.",
+          "name": "Watch an agent do four Jenkins tasks",
+          "description": "Real Claude Code sessions on Sonnet 5.6, trimmed and sped up. No sound. Shows Jenkinsfile line 23 rejected, shop/checkout-api fixed and green at 46 s, running and queued builds, and a production deploy approved and passing.",
           "thumbnailUrl": "https://jatinbansal1998.github.io/jenkins-cli/media/jenkins-cli-demo-poster.webp",
           "contentUrl": "https://jatinbansal1998.github.io/jenkins-cli/media/jenkins-cli-demo.mp4",
           "uploadDate": "2026-12-25T00:00:00Z",
-          "duration": "PT40S"
+          "duration": "PT39S"
         }
       ]
     </script>
@@ -150,11 +150,14 @@
         </div>
 
         <div class="session" data-tabs="session">
+          <p class="wrap line-label" id="line-label">
+            One example: a failed build goes green in 46 seconds
+          </p>
           <div class="line">
             <div
               class="wrap line-stops"
               role="tablist"
-              aria-label="One example: a failed build goes green in 46 seconds"
+              aria-labelledby="line-label"
             >
               <button
                 type="button"
@@ -308,12 +311,10 @@ PASS  CartTest.emptyCartIsZero</code></pre>
       <section class="film" id="demo" aria-labelledby="demo-title">
         <div class="wrap">
           <div class="film-words">
-            <h2 id="demo-title">
-              One example: a failed build goes green in 46 seconds
-            </h2>
+            <h2 id="demo-title">Watch an agent do four Jenkins tasks</h2>
             <p>
-              In this Claude Code run on shop/checkout-api, build 5 passed at 46
-              s and the session finished at 52 s.
+              Claude Code drives a throwaway Jenkins controller through
+              jenkins-cli, showing the command output at each step.
             </p>
           </div>
           <figure class="demo">
@@ -333,10 +334,10 @@ PASS  CartTest.emptyCartIsZero</code></pre>
               <source src="media/jenkins-cli-demo.mp4" type="video/mp4" />
             </video>
             <figcaption id="demo-summary">
-              Real Claude Code session on Sonnet 5.6 against a throwaway
-              Jenkins, trimmed and sped up. No sound. A separate race at the end
-              times a login check, last 200 log lines, and job configuration
-              read against <code>jenkins-cli.jar</code>.
+              Real Claude Code sessions on Sonnet 5.6, trimmed and sped up. No
+              sound. Shows Jenkinsfile line 23 rejected, shop/checkout-api fixed
+              and green at 46 s, running and queued builds, and a production
+              deploy approved and passing.
             </figcaption>
           </figure>
         </div>

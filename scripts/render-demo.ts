@@ -11,7 +11,7 @@ import { chromium, type Browser, type Page } from "playwright-core";
 
 const FPS = 30;
 const WORKERS = 4;
-const POSTER_FRAME = 2 * FPS;
+const POSTER_FRAME = 0;
 const root = join(import.meta.dir, "..");
 const demo = join(root, "docs/media/demo");
 const frames = join(root, "dist/demo-frames");

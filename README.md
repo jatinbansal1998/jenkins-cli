@@ -14,9 +14,9 @@ failing stage, and manage multiple Jenkins profiles from your terminal.
 Interactive job search and menus for daily use; JSON output for scripts and
 agents. Ships as a single native executable. No Java or other runtime required.
 
-[![Claude Code finds a failing Jenkins stage with jenkins-cli, fixes the code, and gets a green build in 46 seconds. Then a login check, a log tail, and a configuration read are timed against the official Java CLI.](docs/media/jenkins-cli-demo.webp)](https://jatinbansal1998.github.io/jenkins-cli/#demo)
+[![39-second silent demo of Claude Code using jenkins-cli: catching a Jenkinsfile error on line 23, fixing shop/checkout-api to green at 46 s, checking running and queued builds, and approving a production deploy until it passes.](docs/media/jenkins-cli-demo.webp)](https://jatinbansal1998.github.io/jenkins-cli/#demo)
 
-A real Claude Code session, trimmed and sped up.
+Four real Claude Code sessions against a throwaway Jenkins, trimmed and sped up.
 [Watch it as a video](https://jatinbansal1998.github.io/jenkins-cli/#demo).
 
 ## Built for agents
