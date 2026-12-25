@@ -22,7 +22,8 @@ const PLUGIN_MANAGER_SHA256 =
   "a86853ec2e2933f37a4b471ba65099b61e03c87a80c2ef8fe2315eb135672d43";
 const baseImage =
   process.env.JENKINS_TEST_IMAGE?.trim() || DEFAULT_JENKINS_TEST_IMAGE;
-const mutationMode = process.argv.includes("--mutation");
+const mutationOnly = process.argv.includes("--mutation-only");
+const mutationMode = mutationOnly || process.argv.includes("--mutation");
 const loadMode = process.argv.includes("--load");
 const benchMode = process.argv.includes("--bench");
 const networkOnly = process.argv.includes("--network");
@@ -32,20 +33,22 @@ const shardArgument = readArgumentValue("--shard");
 // shard matters: jenkins.test.ts checks for an idle controller early on, so a
 // suite that leaves builds queued or running goes last in its shard.
 const INTEGRATION_SHARDS = [
+  ["tests/integration/jenkins-pipelines.test.ts"],
   [
-    "tests/integration/jenkins-recordings.test.ts",
+    "tests/integration/jenkins.test.ts",
     "tests/integration/jenkins-crumbs.test.ts",
     "tests/integration/jenkins-regressions.test.ts",
-    "tests/integration/jenkins.test.ts",
-    "tests/integration/jenkins-interactive-writes.test.ts",
-    "tests/integration/jenkins-cli-flow.test.ts",
+  ],
+  [
+    "tests/integration/jenkins-recordings.test.ts",
     "tests/integration/jenkins-daily-bugs.test.ts",
     // Last: its final scenario triggers a build without waiting for it.
     "tests/integration/jenkins-network.test.ts",
   ],
   [
-    "tests/integration/jenkins-pipelines.test.ts",
     "tests/integration/jenkins-interactive.test.ts",
+    "tests/integration/jenkins-interactive-writes.test.ts",
+    "tests/integration/jenkins-cli-flow.test.ts",
     // Last: it triggers builds without waiting for them to finish.
     "tests/integration/jenkins-build-errors.test.ts",
   ],
@@ -113,10 +116,10 @@ try {
   }
   if (
     shardArgument &&
-    (loadMode || benchMode || networkOnly || buildErrorsOnly)
+    (loadMode || benchMode || networkOnly || buildErrorsOnly || mutationOnly)
   ) {
     throw new Error(
-      "--shard selects part of the full suite and cannot be combined with --load, --bench, --network, or --build-errors.",
+      "--shard selects part of the full suite and cannot be combined with --load, --bench, --network, --build-errors, or --mutation-only.",
     );
   }
   const integrationTests = selectIntegrationTests();
@@ -328,6 +331,7 @@ function cleanUp(): Promise<void> {
 }
 
 function selectIntegrationTests(): string[] {
+  if (mutationOnly) return [];
   if (loadMode) return ["tests/integration/jenkins-load.test.ts"];
   if (benchMode) return ["tests/integration/jenkins-bench.test.ts"];
   if (process.platform === "win32") return [WINDOWS_TESTS];
