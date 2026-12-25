@@ -58,10 +58,12 @@ Linux runs the controller in Docker and also needs `dbus-run-session`,
 temporary Secret Service session. macOS and Windows run the Jenkins WAR
 natively and need Java 21. macOS uses Keychain.
 
-When GitHub has no macOS machines, CI can run its macOS jobs elsewhere: set the
-`MACOS_RUNNER` repository variable to a runner label, such as
-`avrea-macos-26-8-vcpu`, and delete it to go back to GitHub. Release builds
-always use GitHub.
+When GitHub has no macOS machines, CI can run its macOS jobs elsewhere. Install
+the provider's GitHub App on this repository first, or the jobs stay queued.
+Then set the `MACOS_RUNNER` repository variable to its runner label, such as
+Avrea's `avrea-macos-26-8-vcpu`. Delete the variable to go back to GitHub.
+Release builds always use GitHub, but a release relies on the Post-merge Tests
+run, whose macOS jobs follow the variable.
 
 Windows runs only `tests/integration/jenkins-windows.test.ts`: login into
 Credential Manager, a watched build, its logs and artifacts, and logout. The
