@@ -194,8 +194,9 @@
               A real Claude Code session, trimmed and sped up. One prompt: it
               finds the failing stage and commit with
               <code>history --json</code>, reads that stage's log, fixes the
-              code, and watches build #5 pass 46 seconds in. Then the same tasks
-              timed against the official Java CLI. No sound.
+              code, and watches build #5 pass 46 seconds in. Then a separate
+              race against the official Java CLI: a login check, a log tail, and
+              a job configuration read. No sound.
             </figcaption>
           </figure>
 
