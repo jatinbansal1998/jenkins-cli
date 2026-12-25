@@ -138,10 +138,10 @@
             </p>
             <h1>The agent-ready Jenkins CLI.</h1>
             <p class="lead">
-              Trigger builds, stream logs, pinpoint failing stages, validate
-              Jenkinsfiles, and switch Jenkins profiles from one fast native
-              executable. Interactive job search for daily terminal work; stable
-              JSON and typed exit codes for AI coding agents and CI scripts.
+              Let Claude Code, Codex, Cursor, or Antigravity find the failing
+              stage, read its log, and get the build green. Stable JSON and
+              typed exit codes for agents and scripts, interactive job search
+              for you, in one fast native executable.
             </p>
 
             <div class="hero-download">
@@ -174,6 +174,30 @@
               </div>
             </div>
           </div>
+
+          <figure class="demo" id="demo">
+            <video
+              controls
+              loop
+              muted
+              playsinline
+              width="1600"
+              height="900"
+              preload="metadata"
+              poster="media/jenkins-cli-demo-poster.webp"
+              aria-label="jenkins-cli demo"
+              aria-describedby="demo-summary"
+            >
+              <source src="media/jenkins-cli-demo.mp4" type="video/mp4" />
+            </video>
+            <figcaption id="demo-summary">
+              A real Claude Code session, trimmed and sped up. One prompt: it
+              finds the failing stage and commit with
+              <code>history --json</code>, reads that stage's log, fixes the
+              code, and watches build #5 pass 46 seconds in. Then the same tasks
+              timed against the official Java CLI. No sound.
+            </figcaption>
+          </figure>
 
           <dl class="kpi-strip" aria-label="v2.0.1 product highlights">
             <div class="kpi-item">
@@ -364,7 +388,7 @@
       <span class="t-key">"number"</span><span class="t-punct">:</span> <span class="t-num">42</span><span class="t-punct">,</span>
       <span class="t-key">"result"</span><span class="t-punct">:</span> <span class="t-fail">"FAILURE"</span><span class="t-punct">,</span>
       <span class="t-key">"durationMs"</span><span class="t-punct">:</span> <span class="t-num">18420</span><span class="t-punct">,</span>
-      <span class="t-key">"failedStage"</span><span class="t-punct">:</span> <span class="t-warn">"Integration Tests"</span><span class="t-punct">,</span>
+      <span class="t-key">"failure"</span><span class="t-punct">:</span> <span class="t-punct">{</span> <span class="t-key">"stageName"</span><span class="t-punct">:</span> <span class="t-warn">"Integration Tests"</span> <span class="t-punct">},</span>
       <span class="t-key">"revisions"</span><span class="t-punct">:</span> <span class="t-punct">[</span>
         <span class="t-punct">{</span>
           <span class="t-key">"branch"</span><span class="t-punct">:</span> <span class="t-str">"main"</span><span class="t-punct">,</span>
@@ -530,8 +554,9 @@ brew install jatinbansal1998/tap/jenkins-cli</code></pre>
                     </button>
                   </div>
                   <p class="muted">
-                    Installs the bundled agent skill so Claude Code, Codex, or
-                    Cursor knows the CLI's JSON contract and safe write flags.
+                    Installs the bundled agent skill so Claude Code, Codex,
+                    Cursor, or Antigravity knows the CLI's JSON contract and
+                    safe write flags.
                   </p>
                 </div>
               </div>
@@ -588,49 +613,48 @@ brew install jatinbansal1998/tap/jenkins-cli</code></pre>
         </div>
       </section>
 
-      <!-- 5. Benchmarks at the end (v2.0.1 Rust vs v1.1.1 TypeScript) -->
+      <!-- 5. Comparison with the official Jenkins CLI -->
       <section class="section" id="benchmarks">
         <div class="wrap">
           <div class="section-head">
             <div>
-              <h2>Performance benchmarks</h2>
+              <h2>Compared with the official Jenkins CLI</h2>
               <p class="section-sub">
-                How <code>v2.0.1</code> (Rust, 12.0 MB binary) compares against
-                <code>v1.1.1</code> (the last TypeScript/Bun release, 120.3 MB)
-                on a 4 vCPU AMD EPYC VM against local Jenkins
-                <code>2.568.1</code> with 2,045 folder-nested jobs (2,002 built,
-                746 KB cache) and a 4.9 MB console log.
+                Jenkins ships its own command line,
+                <code>jenkins-cli.jar</code>, which starts a Java virtual
+                machine for every command. Same controller, same machine, same
+                jobs.
               </p>
             </div>
             <div class="rig-meta">
               <span>30-run medians</span>
-              <span>10-round warmup</span>
-              <span><code>hyperfine -N</code></span>
-              <span><code>wait4()</code></span>
+              <span>Jenkins 2.568.1</span>
+              <span>Temurin 21</span>
+              <span>4 vCPU Linux</span>
             </div>
           </div>
 
           <div class="tabs-shell" data-tabs="benchmarks">
-            <div class="tablist" role="tablist" aria-label="Benchmark suites">
+            <div class="tablist" role="tablist" aria-label="Comparisons">
               <button
                 type="button"
                 role="tab"
-                id="tab-warm"
+                id="tab-speed"
                 aria-selected="true"
                 tabindex="0"
-                data-panel="panel-warm"
+                data-panel="panel-speed"
               >
-                Warm job cache
+                Speed and memory
               </button>
               <button
                 type="button"
                 role="tab"
-                id="tab-cold"
+                id="tab-tasks"
                 aria-selected="false"
                 tabindex="-1"
-                data-panel="panel-cold"
+                data-panel="panel-tasks"
               >
-                Cold job cache
+                What an agent can ask
               </button>
               <button
                 type="button"
@@ -640,41 +664,27 @@ brew install jatinbansal1998/tap/jenkins-cli</code></pre>
                 tabindex="-1"
                 data-panel="panel-gzip"
               >
-                Gzip &amp; concurrency
-              </button>
-              <button
-                type="button"
-                role="tab"
-                id="tab-micro"
-                aria-selected="false"
-                tabindex="-1"
-                data-panel="panel-micro"
-              >
-                Hot-path &amp; serial suite
+                Slow networks
               </button>
             </div>
 
-            <!-- Panel 1: Warm job cache -->
+            <!-- Panel 1: official CLI timings -->
             <div
               role="tabpanel"
-              id="panel-warm"
-              aria-labelledby="tab-warm"
+              id="panel-speed"
+              aria-labelledby="tab-speed"
               class="tabpanel"
             >
               <div class="panel-inner">
                 <div class="chart-header">
                   <div>
-                    <h3>Warm job cache: v1.1.1 (TS) vs v2.0.1 (Rust)</h3>
-                    <p class="muted">
-                      Job cache (746 KB, 2,045 jobs) stays warm across runs.
-                      Lower is better.
-                    </p>
+                    <h3>Time and memory per command</h3>
+                    <p class="muted">Lower is better.</p>
                   </div>
                   <div
                     class="metric-switch"
                     role="group"
-                    aria-label="Warm cache metric"
-                    data-metric-group="warm"
+                    aria-label="Comparison metric"
                   >
                     <button
                       type="button"
@@ -682,7 +692,7 @@ brew install jatinbansal1998/tap/jenkins-cli</code></pre>
                       aria-pressed="true"
                       data-metric="wall"
                     >
-                      Wall time (ms)
+                      Wall time
                     </button>
                     <button
                       type="button"
@@ -690,7 +700,7 @@ brew install jatinbansal1998/tap/jenkins-cli</code></pre>
                       aria-pressed="false"
                       data-metric="cpu"
                     >
-                      CPU time (ms)
+                      CPU time
                     </button>
                     <button
                       type="button"
@@ -698,99 +708,91 @@ brew install jatinbansal1998/tap/jenkins-cli</code></pre>
                       aria-pressed="false"
                       data-metric="rss"
                     >
-                      Peak memory (MiB)
+                      Peak memory
                     </button>
                   </div>
                 </div>
 
                 <div class="legend" aria-hidden="true">
                   <span class="legend-item">
-                    <span class="swatch swatch-ts"></span>v1.1.1 (TypeScript)
+                    <span class="swatch swatch-jar"></span>jenkins-cli.jar
+                    2.568.1
                   </span>
                   <span class="legend-item">
-                    <span class="swatch swatch-rs"></span>v2.0.1 (Rust)
+                    <span class="swatch swatch-rs"></span>jenkins-cli 2.0.1
                   </span>
                 </div>
 
-                <div class="bar-chart" id="chart-warm" aria-live="polite"></div>
+                <div
+                  class="bar-chart"
+                  id="chart-official"
+                  aria-live="polite"
+                ></div>
 
                 <div
                   class="table-wrapper"
                   tabindex="0"
                   role="region"
-                  aria-labelledby="warm-table-cap"
+                  aria-labelledby="speed-table-cap"
                 >
                   <table class="data-table">
-                    <caption id="warm-table-cap">
-                      Warm job cache medians across 30 runs (Rust wall IQR shown
-                      in ms)
+                    <caption id="speed-table-cap">
+                      Wall time in the jar's default WebSocket mode and in its
+                      faster -http mode. Listing is not like for like: the jar
+                      prints the 63 top-level names, jenkins-cli fetches all
+                      2,045 jobs in every folder.
                     </caption>
                     <thead>
                       <tr>
-                        <th scope="col">Command</th>
-                        <th scope="col">Wall, TS → Rust</th>
-                        <th scope="col">Rust IQR (ms)</th>
-                        <th scope="col">CPU, TS → Rust</th>
-                        <th scope="col">Peak RSS, TS → Rust</th>
+                        <th scope="col">Task</th>
+                        <th scope="col">Jar, default</th>
+                        <th scope="col">Jar, -http</th>
+                        <th scope="col">jenkins-cli</th>
+                        <th scope="col">Peak memory, jar → ours</th>
                       </tr>
                     </thead>
                     <tbody>
                       <tr>
-                        <th scope="row"><code>--version</code> (startup)</th>
-                        <td>19.0 → 0.84 ms <strong>(23×)</strong></td>
-                        <td>0.76–1.06</td>
-                        <td>23.3 → 0.64 ms <strong>(37×)</strong></td>
-                        <td>44.7 → 5.5 MiB</td>
+                        <th scope="row">Print the version (startup)</th>
+                        <td>94.6 ms <strong>(45×)</strong></td>
+                        <td>—</td>
+                        <td>2.08 ms</td>
+                        <td>45 → 12 MiB</td>
                       </tr>
                       <tr>
-                        <th scope="row"><code>--help</code></th>
-                        <td>66.5 → 1.69 ms <strong>(39×)</strong></td>
-                        <td>1.56–1.83</td>
-                        <td>123.5 → 1.98 ms <strong>(63×)</strong></td>
-                        <td>85.4 → 6.1 MiB</td>
+                        <th scope="row">Check the login</th>
+                        <td>597 ms <strong>(41×)</strong></td>
+                        <td>179 ms <strong>(12×)</strong></td>
+                        <td>14.7 ms</td>
+                        <td>56 → 12 MiB</td>
                       </tr>
                       <tr>
-                        <th scope="row">
-                          <code>list --json</code> (2,045 jobs)
-                        </th>
-                        <td>35.9 → 4.85 ms <strong>(7.4×)</strong></td>
-                        <td>4.62–5.24</td>
-                        <td>59.7 → 4.70 ms <strong>(13×)</strong></td>
-                        <td>74.0 → 9.8 MiB</td>
+                        <th scope="row">Read a job's configuration</th>
+                        <td>564 ms <strong>(32×)</strong></td>
+                        <td>169 ms <strong>(9.4×)</strong></td>
+                        <td>17.9 ms</td>
+                        <td>56 → 12 MiB</td>
                       </tr>
                       <tr>
-                        <th scope="row">
-                          <code>status --job … --json</code>
-                        </th>
-                        <td>56.6 → 10.8 ms <strong>(5.3×)</strong></td>
-                        <td>10.3–12.2</td>
-                        <td>108.5 → 4.78 ms <strong>(23×)</strong></td>
-                        <td>87.1 → 8.0 MiB</td>
+                        <th scope="row">Last 200 lines of a 4.9 MB log</th>
+                        <td>618 ms <strong>(10×)</strong></td>
+                        <td>222 ms <strong>(3.7×)</strong></td>
+                        <td>59.9 ms</td>
+                        <td>57 → 12 MiB</td>
                       </tr>
                       <tr>
-                        <th scope="row">
-                          <code>history --job … --json</code>
-                        </th>
-                        <td>55.5 → 11.9 ms <strong>(4.7×)</strong></td>
-                        <td>11.5–12.9</td>
-                        <td>105.0 → 6.33 ms <strong>(17×)</strong></td>
-                        <td>86.0 → 8.1 MiB</td>
+                        <th scope="row">The whole 4.9 MB log</th>
+                        <td>656 ms <strong>(7.7×)</strong></td>
+                        <td>206 ms <strong>(2.4×)</strong></td>
+                        <td>84.7 ms</td>
+                        <td>76 → 22 MiB</td>
                       </tr>
                       <tr>
-                        <th scope="row">
-                          <code>logs --tail 200</code> (4.9 MB)
-                        </th>
-                        <td>82.1 → 26.4 ms <strong>(3.1×)</strong></td>
-                        <td>25.6–27.0</td>
-                        <td>118.7 → 6.14 ms <strong>(19×)</strong></td>
-                        <td>89.3 → 8.1 MiB</td>
-                      </tr>
-                      <tr>
-                        <th scope="row"><code>auth status --json</code></th>
-                        <td>29.6 → 4.22 ms <strong>(7.0×)</strong></td>
-                        <td>3.64–5.16</td>
-                        <td>53.6 → 2.29 ms <strong>(24×)</strong></td>
-                        <td>65.6 → 7.7 MiB</td>
+                        <th scope="row">List jobs</th>
+                        <td>631 ms <strong>(6.4×)</strong></td>
+                        <td>209 ms <strong>(2.1×)</strong></td>
+                        <td>98.5 ms</td>
+                        <td>58 → 20 MiB</td>
                       </tr>
                     </tbody>
                   </table>
@@ -798,118 +800,90 @@ brew install jatinbansal1998/tap/jenkins-cli</code></pre>
               </div>
             </div>
 
-            <!-- Panel 2: Cold job cache -->
+            <!-- Panel 2: tasks each CLI covers -->
             <div
               role="tabpanel"
-              id="panel-cold"
-              aria-labelledby="tab-cold"
+              id="panel-tasks"
+              aria-labelledby="tab-tasks"
               class="tabpanel"
               hidden="until-found"
             >
               <div class="panel-inner">
-                <div class="chart-header">
-                  <div>
-                    <h3>Cold job cache: v1.1.1 (TS) vs v2.0.1 (Rust)</h3>
-                    <p class="muted">
-                      <code>jobs-*.json</code> deleted before every run (2,045
-                      jobs fetched: 920 KB plain vs 35.7 KB gzipped). Even on
-                      loopback, <code>v2.0.1</code> cuts CPU 3.9–6.8× and memory
-                      4–4.5×; over remote links gzip saves 700+ ms.
-                    </p>
-                  </div>
-                  <div
-                    class="metric-switch"
-                    role="group"
-                    aria-label="Cold cache metric"
-                    data-metric-group="cold"
-                  >
-                    <button
-                      type="button"
-                      class="metric-btn"
-                      aria-pressed="true"
-                      data-metric="wall"
-                    >
-                      Wall time (ms)
-                    </button>
-                    <button
-                      type="button"
-                      class="metric-btn"
-                      aria-pressed="false"
-                      data-metric="cpu"
-                    >
-                      CPU time (ms)
-                    </button>
-                    <button
-                      type="button"
-                      class="metric-btn"
-                      aria-pressed="false"
-                      data-metric="rss"
-                    >
-                      Peak memory (MiB)
-                    </button>
-                  </div>
-                </div>
-
-                <div class="legend" aria-hidden="true">
-                  <span class="legend-item">
-                    <span class="swatch swatch-ts"></span>v1.1.1 (TypeScript)
-                  </span>
-                  <span class="legend-item">
-                    <span class="swatch swatch-rs"></span>v2.0.1 (Rust)
-                  </span>
-                </div>
-
-                <div class="bar-chart" id="chart-cold" aria-live="polite"></div>
-
+                <h3>What each one answers in a single command</h3>
+                <p class="muted">
+                  From the command list each CLI prints, on Jenkins 2.568.1. The
+                  jar also covers controller administration that jenkins-cli
+                  leaves out: plugins, credentials, node setup, and restarts.
+                </p>
                 <div
                   class="table-wrapper"
                   tabindex="0"
                   role="region"
-                  aria-labelledby="cold-table-cap"
+                  aria-labelledby="tasks-table-cap"
                 >
                   <table class="data-table">
-                    <caption id="cold-table-cap">
-                      Cold job cache medians across 30 runs interleaved in one
-                      session (2,045 jobs)
+                    <caption id="tasks-table-cap">
+                      A dash means the CLI has no command for it.
                     </caption>
                     <thead>
                       <tr>
-                        <th scope="col">Command</th>
-                        <th scope="col">Wall, TS → Rust</th>
-                        <th scope="col">CPU, TS → Rust</th>
-                        <th scope="col">Peak RSS, TS → Rust</th>
+                        <th scope="col">Question</th>
+                        <th scope="col">jenkins-cli.jar</th>
+                        <th scope="col">jenkins-cli</th>
                       </tr>
                     </thead>
                     <tbody>
                       <tr>
-                        <th scope="row"><code>list --json</code></th>
-                        <td>60.0 → 50.0 ms <strong>(1.2×)</strong></td>
-                        <td>74.1 → 18.8 ms <strong>(3.9×)</strong></td>
-                        <td>74.5 → 18.4 MiB</td>
+                        <th scope="row">Which stage failed, and why?</th>
+                        <td>—</td>
+                        <td><code>history</code>, <code>status</code></td>
+                      </tr>
+                      <tr>
+                        <th scope="row">Show only the failing stage's log</th>
+                        <td>—</td>
+                        <td><code>logs --failed</code></td>
+                      </tr>
+                      <tr>
+                        <th scope="row">Which tests failed?</th>
+                        <td>—</td>
+                        <td><code>tests --failed</code></td>
+                      </tr>
+                      <tr>
+                        <th scope="row">Which commits are in this build?</th>
+                        <td><code>list-changes</code></td>
+                        <td><code>changes</code>, <code>history</code></td>
                       </tr>
                       <tr>
                         <th scope="row">
-                          <code>status --job … --json</code>
+                          Start a build and wait for the result
                         </th>
-                        <td>72.6 → 51.6 ms <strong>(1.4×)</strong></td>
-                        <td>110.2 → 17.5 ms <strong>(6.3×)</strong></td>
-                        <td>80.9 → 18.3 MiB</td>
+                        <td><code>build -s</code></td>
+                        <td><code>build --watch</code></td>
                       </tr>
                       <tr>
-                        <th scope="row">
-                          <code>history --job … --json</code>
-                        </th>
-                        <td>72.7 → 52.9 ms <strong>(1.4×)</strong></td>
-                        <td>98.3 → 18.3 ms <strong>(5.4×)</strong></td>
-                        <td>80.1 → 18.4 MiB</td>
+                        <th scope="row">Search the log</th>
+                        <td>—</td>
+                        <td><code>logs --grep</code></td>
                       </tr>
                       <tr>
-                        <th scope="row">
-                          <code>logs --tail 200</code> (4.9 MB)
-                        </th>
-                        <td>93.0 → 62.5 ms <strong>(1.5×)</strong></td>
-                        <td>116.4 → 17.1 ms <strong>(6.8×)</strong></td>
-                        <td>83.5 → 18.4 MiB</td>
+                        <th scope="row">Approve a waiting Pipeline input</th>
+                        <td>—</td>
+                        <td><code>input approve</code></td>
+                      </tr>
+                      <tr>
+                        <th scope="row">Validate a Jenkinsfile</th>
+                        <td><code>declarative-linter</code></td>
+                        <td><code>lint</code></td>
+                      </tr>
+                      <tr>
+                        <th scope="row">Replay with an edited script</th>
+                        <td><code>replay-pipeline</code></td>
+                        <td><code>replay --script</code></td>
+                      </tr>
+                      <tr>
+                        <th scope="row">Get any answer as JSON</th>
+                        <td>—</td>
+                        <td><code>--json</code></td>
                       </tr>
                     </tbody>
                   </table>
@@ -917,7 +891,7 @@ brew install jatinbansal1998/tap/jenkins-cli</code></pre>
               </div>
             </div>
 
-            <!-- Panel 3: Gzip & concurrency -->
+            <!-- Panel 3: gzip -->
             <div
               role="tabpanel"
               id="panel-gzip"
@@ -925,329 +899,62 @@ brew install jatinbansal1998/tap/jenkins-cli</code></pre>
               class="tabpanel"
               hidden="until-found"
             >
-              <div class="panel-inner stack-lg">
-                <div>
-                  <h3>Compressed responses (gzip)</h3>
-                  <p class="muted">
-                    Medians of 12 runs of
-                    <code>list --refresh --json</code> against local Jenkins
-                    <code>2.568.1</code>; slower links simulated with Toxiproxy.
-                  </p>
-                  <div
-                    class="table-wrapper"
-                    tabindex="0"
-                    role="region"
-                    aria-labelledby="gzip-table-cap"
-                  >
-                    <table class="data-table">
-                      <caption id="gzip-table-cap">
-                        Plain vs gzip-compressed job list transfer size and wall
-                        time
-                      </caption>
-                      <thead>
-                        <tr>
-                          <th scope="col">Measure</th>
-                          <th scope="col">344 jobs, plain → gzip</th>
-                          <th scope="col">5,044 jobs, plain → gzip</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        <tr>
-                          <th scope="row">Job list on the wire</th>
-                          <td>143 → 6.4 KB <strong>(22×)</strong></td>
-                          <td>2,270 → 87 KB <strong>(26×)</strong></td>
-                        </tr>
-                        <tr>
-                          <th scope="row">Local (loopback)</th>
-                          <td>20 → 20 ms</td>
-                          <td>96 → 103 ms</td>
-                        </tr>
-                        <tr>
-                          <th scope="row">10 Mbit/s, 20 ms latency</th>
-                          <td>134 → 42 ms <strong>(3.2×)</strong></td>
-                          <td>1,867 → 136 ms <strong>(13.7×)</strong></td>
-                        </tr>
-                        <tr>
-                          <th scope="row">2 Mbit/s, 50 ms latency</th>
-                          <td>594 → 71 ms <strong>(8.4×)</strong></td>
-                          <td>9,183 → 433 ms <strong>(21×)</strong></td>
-                        </tr>
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-
-                <div class="two-col">
-                  <div>
-                    <h3>Parallel build triggers (v2.0.0 → v2.0.1)</h3>
-                    <p class="muted">
-                      Batched file locks cut lock overhead across 50 parallel
-                      <code>build --branch</code> runs to ~10 ms total.
-                    </p>
-                    <div
-                      class="table-wrapper"
-                      tabindex="0"
-                      role="region"
-                      aria-labelledby="parallel-table-cap"
-                    >
-                      <table class="data-table">
-                        <caption id="parallel-table-cap">
-                          Parallel build trigger wall time in a git repo (PR
-                          #272)
-                        </caption>
-                        <thead>
-                          <tr>
-                            <th scope="col">Workload</th>
-                            <th scope="col">v2.0.0</th>
-                            <th scope="col">v2.0.1</th>
-                            <th scope="col">Gain</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          <tr>
-                            <th scope="row">50 parallel builds (total p50)</th>
-                            <td>1,067 ms</td>
-                            <td>521 ms</td>
-                            <td><strong>~2.0×</strong></td>
-                          </tr>
-                          <tr>
-                            <th scope="row">50 parallel builds (p95)</th>
-                            <td>841 ms</td>
-                            <td>470 ms</td>
-                            <td><strong>~1.8×</strong></td>
-                          </tr>
-                          <tr>
-                            <th scope="row">100 parallel builds (1 run)</th>
-                            <td>1,967 ms</td>
-                            <td>1,398 ms</td>
-                            <td><strong>~1.4×</strong></td>
-                          </tr>
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
-
-                  <div>
-                    <h3>Concurrent read load (4 workers × 30 s)</h3>
-                    <p class="muted">
-                      <code>bun run test:load:jenkins</code> (PR #273):
-                      throughput <strong>560.4 → 665.9 cmd/s</strong> (+18.8%, 0
-                      errors).
-                    </p>
-                    <div
-                      class="table-wrapper"
-                      tabindex="0"
-                      role="region"
-                      aria-labelledby="load-table-cap"
-                    >
-                      <table class="data-table">
-                        <caption id="load-table-cap">
-                          Concurrent read latency p50 and per-child CPU p50
-                        </caption>
-                        <thead>
-                          <tr>
-                            <th scope="col">Scenario</th>
-                            <th scope="col">Before → After p50</th>
-                            <th scope="col">Speedup</th>
-                            <th scope="col">CPU p50</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          <tr>
-                            <th scope="row"><code>list-cached</code></th>
-                            <td>3.49 → 1.73 ms</td>
-                            <td><strong>2.02×</strong></td>
-                            <td>2.58 → 1.05 ms</td>
-                          </tr>
-                          <tr>
-                            <th scope="row"><code>list-search</code></th>
-                            <td>3.59 → 1.85 ms</td>
-                            <td><strong>1.94×</strong></td>
-                            <td>2.61 → 1.05 ms</td>
-                          </tr>
-                          <tr>
-                            <th scope="row"><code>history</code></th>
-                            <td>7.59 → 6.24 ms</td>
-                            <td><strong>1.22×</strong></td>
-                            <td>3.65 → 2.25 ms</td>
-                          </tr>
-                          <tr>
-                            <th scope="row"><code>status</code></th>
-                            <td>9.13 → 7.87 ms</td>
-                            <td><strong>1.16×</strong></td>
-                            <td>3.96 → 2.48 ms</td>
-                          </tr>
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <!-- Panel 4: Hot-path & serial suite -->
-            <div
-              role="tabpanel"
-              id="panel-micro"
-              aria-labelledby="tab-micro"
-              class="tabpanel"
-              hidden="until-found"
-            >
-              <div class="panel-inner two-col">
-                <div>
-                  <h3>Rust CPU hot paths (<code>bun run bench:rust</code>)</h3>
-                  <p class="muted">
-                    Zero-fork git detection, ASCII sort fast path, and
-                    zero-regex log scanning (PR #273, shipped in v2.0.1).
-                  </p>
-                  <div
-                    class="table-wrapper"
-                    tabindex="0"
-                    role="region"
-                    aria-labelledby="micro-table-cap"
-                  >
-                    <table class="data-table">
-                      <caption id="micro-table-cap">
-                        Pure-CPU micro-benchmarks in benches/hot_paths.rs
-                        (microseconds, p50)
-                      </caption>
-                      <thead>
-                        <tr>
-                          <th scope="col">Benchmark</th>
-                          <th scope="col">Before → After (µs)</th>
-                          <th scope="col">Speedup</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        <tr>
-                          <th scope="row">
-                            <code>git_detect_outside_repo</code>
-                          </th>
-                          <td>435.3 → 1.39 µs</td>
-                          <td><strong>312.7×</strong></td>
-                        </tr>
-                        <tr>
-                          <th scope="row"><code>git_detect_in_repo</code></th>
-                          <td>1,540.6 → 8.71 µs</td>
-                          <td><strong>176.8×</strong></td>
-                        </tr>
-                        <tr>
-                          <th scope="row"><code>locale_compare_2000</code></th>
-                          <td>5,953.8 → 542.5 µs</td>
-                          <td><strong>11.0×</strong></td>
-                        </tr>
-                        <tr>
-                          <th scope="row"><code>jobs_sort_2000</code></th>
-                          <td>6,548.3 → 747.8 µs</td>
-                          <td><strong>8.8×</strong></td>
-                        </tr>
-                        <tr>
-                          <th scope="row"><code>log_filter_since_40k</code></th>
-                          <td>8,813.6 → 1,214.2 µs</td>
-                          <td><strong>7.3×</strong></td>
-                        </tr>
-                        <tr>
-                          <th scope="row">
-                            <code>fuzzy_rank_2000_single</code>
-                          </th>
-                          <td>1,278.4 → 399.6 µs</td>
-                          <td><strong>3.2×</strong></td>
-                        </tr>
-                        <tr>
-                          <th scope="row"><code>git_infer_rank_2000</code></th>
-                          <td>90.0 → 41.5 µs</td>
-                          <td><strong>2.2×</strong></td>
-                        </tr>
-                        <tr>
-                          <th scope="row">
-                            <code>log_transform_plain_40k</code>
-                          </th>
-                          <td>6,353.5 → 3,187.5 µs</td>
-                          <td><strong>2.0×</strong></td>
-                        </tr>
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-
-                <div>
-                  <h3>
-                    Serial Jenkins suite (<code>bun run bench:jenkins</code>)
-                  </h3>
-                  <p class="muted">
-                    Top end-to-end latency wins from lazy TLS, zero-fork git,
-                    and fewer HTTP round-trips (15 runs + 3 warmup, PR #273).
-                  </p>
-                  <div
-                    class="table-wrapper"
-                    tabindex="0"
-                    role="region"
-                    aria-labelledby="serial-table-cap"
-                  >
-                    <table class="data-table">
-                      <caption id="serial-table-cap">
-                        Serial end-to-end Jenkins command latencies before vs
-                        after PR #273
-                      </caption>
-                      <thead>
-                        <tr>
-                          <th scope="col">Benchmark</th>
-                          <th scope="col">Before → After (ms)</th>
-                          <th scope="col">Speedup</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        <tr>
-                          <th scope="row"><code>list-cached</code></th>
-                          <td>2.82 → 1.18 ms</td>
-                          <td><strong>2.40×</strong></td>
-                        </tr>
-                        <tr>
-                          <th scope="row"><code>tests-failed</code></th>
-                          <td>18.18 → 8.09 ms</td>
-                          <td><strong>2.25×</strong></td>
-                        </tr>
-                        <tr>
-                          <th scope="row"><code>list-search</code></th>
-                          <td>3.18 → 1.58 ms</td>
-                          <td><strong>2.01×</strong></td>
-                        </tr>
-                        <tr>
-                          <th scope="row"><code>auth-status</code></th>
-                          <td>8.65 → 5.25 ms</td>
-                          <td><strong>1.65×</strong></td>
-                        </tr>
-                        <tr>
-                          <th scope="row"><code>nodes</code></th>
-                          <td>8.59 → 5.24 ms</td>
-                          <td><strong>1.64×</strong></td>
-                        </tr>
-                        <tr>
-                          <th scope="row"><code>history-in-git</code></th>
-                          <td>11.57 → 7.51 ms</td>
-                          <td><strong>1.54×</strong></td>
-                        </tr>
-                        <tr>
-                          <th scope="row"><code>status-in-git</code></th>
-                          <td>14.81 → 11.19 ms</td>
-                          <td><strong>1.32×</strong></td>
-                        </tr>
-                        <tr>
-                          <th scope="row"><code>logs-plain</code> (5 MB)</th>
-                          <td>60.41 → 49.12 ms</td>
-                          <td><strong>1.23×</strong></td>
-                        </tr>
-                      </tbody>
-                    </table>
-                  </div>
+              <div class="panel-inner">
+                <h3>Compressed responses (gzip)</h3>
+                <p class="muted">
+                  Medians of 12 runs of
+                  <code>list --refresh --json</code> against local Jenkins
+                  <code>2.568.1</code>; slower links simulated with Toxiproxy.
+                </p>
+                <div
+                  class="table-wrapper"
+                  tabindex="0"
+                  role="region"
+                  aria-labelledby="gzip-table-cap"
+                >
+                  <table class="data-table">
+                    <caption id="gzip-table-cap">
+                      Plain vs gzip-compressed job list transfer size and wall
+                      time
+                    </caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">Measure</th>
+                        <th scope="col">344 jobs, plain → gzip</th>
+                        <th scope="col">5,044 jobs, plain → gzip</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr>
+                        <th scope="row">Job list on the wire</th>
+                        <td>143 → 6.4 KB <strong>(22×)</strong></td>
+                        <td>2,270 → 87 KB <strong>(26×)</strong></td>
+                      </tr>
+                      <tr>
+                        <th scope="row">Local (loopback)</th>
+                        <td>20 → 20 ms</td>
+                        <td>96 → 103 ms</td>
+                      </tr>
+                      <tr>
+                        <th scope="row">10 Mbit/s, 20 ms latency</th>
+                        <td>134 → 42 ms <strong>(3.2×)</strong></td>
+                        <td>1,867 → 136 ms <strong>(13.7×)</strong></td>
+                      </tr>
+                      <tr>
+                        <th scope="row">2 Mbit/s, 50 ms latency</th>
+                        <td>594 → 71 ms <strong>(8.4×)</strong></td>
+                        <td>9,183 → 433 ms <strong>(21×)</strong></td>
+                      </tr>
+                    </tbody>
+                  </table>
                 </div>
               </div>
             </div>
           </div>
 
           <p class="bench-footnote">
-            Full methodology, every micro-benchmark row, and reproduction
-            commands live in
+            Method, spread, a tuned-JVM run, and release-to-release history are
+            in
             <a
               href="https://github.com/jatinbansal1998/jenkins-cli/blob/main/docs/performance.md"
               ><code>docs/performance.md</code></a

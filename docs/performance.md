@@ -1,12 +1,58 @@
 # Performance benchmarks
 
+## Compared with the official Jenkins CLI
+
+`jenkins-cli.jar` is the command line Jenkins ships at
+`/jnlpJars/jenkins-cli.jar`. Measured on 2026-12-25: jar `2.568.1` (12.2 MB) on
+Temurin `21.0.13.1+2` against the published `v2.0.1` Linux x64 binary, on a
+4 vCPU Intel Xeon Platinum 8488C Linux VM (15 GiB RAM, Lightning Studio) with a
+local Jenkins `2.568.1` in Docker, 2,045 jobs, and a 4.9 MB console log.
+
+- **Runs:** 30 per command after 5 warmup rounds. The variants of a command
+  alternate, so drift affects them equally. Every run exited `0`.
+- **Measures:** wall time around `posix_spawn` and `wait4()`, with CPU time and
+  peak resident set size (RSS) from the same `wait4()` call. Output goes to
+  `/dev/null`.
+- **Credentials:** the same user and token, by environment variable, for both.
+- **Jar, default:** `java -jar jenkins-cli.jar`, which connects over WebSocket.
+- **Jar, `-http`:** the jar's plain HTTP mode, which connects faster.
+- **Jar, tuned JVM:** `-http` with `-XX:TieredStopAtLevel=1 -XX:+UseSerialGC
+  -XX:+AutoCreateSharedArchive`, to show how far JVM flags close the gap.
+
+Wall time in ms: median (IQR; min–max).
+
+| Task (jar command → ours)                                                          | Jar, default              | Jar, `-http`           | Jar, `-http`, tuned JVM     | `jenkins-cli`               |
+| ---------------------------------------------------------------------------------- | ------------------------- | ---------------------- | --------------------------- | --------------------------- |
+| Print the version (startup): `-version` → `--version`                              | 94.6 (91.0–102; 86.4–139) | —                      | 68.6 (64.5–75.1; 55.2–95.3) | 2.08 (1.80–2.23; 1.69–4.37) |
+| Check the login: `who-am-i` → `auth status`                                        | 597 (561–636; 548–708)    | 179 (163–215; 148–316) | 149 (136–178; 126–260)      | 14.7 (13.6–17.3; 12.7–23.5) |
+| Read a job's configuration: `get-job JOB` → `config JOB`                           | 564 (553–622; 538–667)    | 169 (151–205; 145–252) | 136 (130–158; 126–203)      | 17.9 (16.8–20.8; 15.6–31.4) |
+| Last 200 lines of a 4.9 MB log: `console JOB -n 200` → `logs --job JOB --tail 200` | 618 (583–664; 567–696)    | 222 (203–241; 184–365) | 174 (162–206; 151–244)      | 59.9 (57.0–68.2; 55.9–88.6) |
+| The whole 4.9 MB log: `console JOB` → `logs --job JOB`                             | 656 (643–691; 627–806)    | 206 (194–242; 184–309) | 175 (167–194; 160–265)      | 84.7 (81.3–89.2; 78.3–118)  |
+| List jobs: `list-jobs` → `list --refresh`                                          | 631 (618–654; 602–704)    | 209 (200–229; 184–267) | 183 (168–193; 152–290)      | 98.5 (90.6–106; 72.7–116)   |
+
+| Task                           | CPU, jar default → ours | Peak RSS, jar default → ours |
+| ------------------------------ | ----------------------- | ---------------------------- |
+| Print the version (startup)    | 138 → 1.94 ms (71×)     | 44.9 → 12.0 MiB (3.7×)       |
+| Check the login                | 377 → 5.70 ms (66×)     | 56.5 → 12.0 MiB (4.7×)       |
+| Read a job's configuration     | 356 → 9.10 ms (39×)     | 56.4 → 12.0 MiB (4.7×)       |
+| Last 200 lines of a 4.9 MB log | 373 → 9.40 ms (40×)     | 56.6 → 12.1 MiB (4.7×)       |
+| The whole 4.9 MB log           | 516 → 24.7 ms (21×)     | 75.7 → 22.3 MiB (3.4×)       |
+| List jobs                      | 395 → 41.5 ms (9.5×)    | 57.5 → 19.5 MiB (2.9×)       |
+
+`list-jobs` prints the 63 top-level names; `list --refresh` fetches all 2,045
+jobs in every folder with their last build, and skips the local job cache.
+Memory reads higher on this VM than in the release comparison below: 12.0 MiB
+against 5.5 MiB for `--version`.
+
+## Test setup for release comparisons
+
 All measurements below ran on a 4 virtual CPU (vCPU) AMD EPYC Linux virtual
 machine (Debian 13, 8 GiB RAM, InstaBox `dev`). The target is a local Jenkins
 `2.568.1` Docker controller (`jenkins/jenkins:lts-jdk21`) seeded with 2,045 jobs
 (20 team folders × 100 services, 2,002 built; 746 KB warm cache) and a 4.9 MB
 console log.
 
-## Test method for release comparisons
+### Method
 
 Release comparisons run the published Linux x64 binaries for `v1.1.1`
 (TypeScript on Bun) and `v2.0.1` (Rust). Each binary is verified against
@@ -25,12 +71,12 @@ disk caches, followed by a 15-second settle.
 Interquartile range (IQR) is the 25th to 75th percentile; p50 is the 50th
 percentile (median) and p95 is the 95th percentile.
 
-## Warm job cache: `v1.1.1` vs `v2.0.1`
+### Warm job cache: `v1.1.1` vs `v2.0.1`
 
 Cache files (746 KB, 2,045 jobs) stay warm across runs. `list --json` makes no
 network call and emits 766 KB of JSON.
 
-### Wall time (ms)
+#### Wall time (ms)
 
 | Command                            | `v1.1.1` median (IQR; min–max) | `v2.0.1` median (IQR; min–max) | Speedup |
 | ---------------------------------- | ------------------------------ | ------------------------------ | ------: |
@@ -42,7 +88,7 @@ network call and emits 766 KB of JSON.
 | `logs --tail 200` (4.9 MB console) | 82.1 (78.0–86.7; 69.4–98.6)    | 26.4 (25.6–27.0; 24.5–31.1)    |    3.1× |
 | `auth status --json`               | 29.6 (27.1–33.2; 24.6–39.9)    | 4.22 (3.64–5.16; 3.17–7.47)    |    7.0× |
 
-### CPU time (ms) and peak memory (MiB)
+#### CPU time (ms) and peak memory (MiB)
 
 | Command                            | CPU `v1.1.1` (min–max) | CPU `v2.0.1` (min–max) | CPU speedup | RSS `v1.1.1` (max) | RSS `v2.0.1` (max) |
 | ---------------------------------- | ---------------------- | ---------------------- | ----------: | ------------------ | ------------------ |
@@ -56,13 +102,13 @@ network call and emits 766 KB of JSON.
 
 The `v2.0.1` Linux x64 binary is 12.0 MB (12,011,864 bytes), down from 120.3 MB (120,256,688 bytes) in `v1.1.1`. Its gzip tarball is 5.0 MB (5,043,822 bytes), down from 56.5 MB (56,519,905 bytes).
 
-## Cold job cache: `v1.1.1` vs `v2.0.1`
+### Cold job cache: `v1.1.1` vs `v2.0.1`
 
 The job cache file (`~/.cache/jenkins-cli/jobs-*.json`) is deleted before every invocation. Each command fetches all 2,045 jobs from Jenkins and rewrites the 746 KB cache. Both binaries ran interleaved in one session.
 
 On the wire, the 2,045-job response is 920 KB plain (`v1.1.1`) and 35.7 KB gzipped (`v2.0.1`, 26× smaller). Even on loopback, `v2.0.1` cuts CPU 3.9–6.8× and peak memory 4–4.5×; over remote or VPN links, gzip saves 700+ ms (see the gzip table below).
 
-### Wall time (ms, median and min–max)
+#### Wall time (ms, median and min–max)
 
 | Command                            | `v1.1.1`          | `v2.0.1`         | `v1.1.1` → `v2.0.1` |
 | ---------------------------------- | ----------------- | ---------------- | ------------------: |
@@ -71,7 +117,7 @@ On the wire, the 2,045-job response is 920 KB plain (`v1.1.1`) and 35.7 KB gzipp
 | `history --job … --json`           | 72.7 (65.8–84.7)  | 52.9 (48.2–58.2) |                1.4× |
 | `logs --tail 200` (4.9 MB console) | 93.0 (82.9–122.5) | 62.5 (59.5–69.0) |                1.5× |
 
-### CPU time (ms) and peak memory (MiB)
+#### CPU time (ms) and peak memory (MiB)
 
 | Command                            | CPU `v1.1.1` | CPU `v2.0.1` | CPU `v1.1.1` → `v2.0.1` | RSS `v1.1.1` → `v2.0.1` |
 | ---------------------------------- | -----------: | -----------: | ----------------------: | ----------------------- |

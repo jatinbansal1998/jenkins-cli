@@ -8,13 +8,16 @@
 [![built with Rust](https://img.shields.io/badge/built%20with-Rust-000000?logo=rust)](https://www.rust-lang.org)
 [![License: MIT](https://img.shields.io/github/license/jatinbansal1998/jenkins-cli?color=green)](LICENSE)
 
-A Jenkins CLI built for AI coding agents (Claude Code, Codex, Cursor) and the
-people who use them. Trigger builds, stream logs, find the failing stage, and
-manage multiple Jenkins profiles from your terminal. Interactive job search and
-menus for daily use; JSON output for scripts and agents. Ships as a single
-native executable. No Java or other runtime required.
+A Jenkins CLI built for AI coding agents (Claude Code, Codex, Cursor,
+Antigravity) and the people who use them. Trigger builds, stream logs, find the
+failing stage, and manage multiple Jenkins profiles from your terminal.
+Interactive job search and menus for daily use; JSON output for scripts and
+agents. Ships as a single native executable. No Java or other runtime required.
 
-![Jenkins CLI demo](docs/media/jenkins-cli-demo.gif)
+[![Claude Code finds a failing Jenkins stage with jenkins-cli, fixes the code, and gets a green build in 46 seconds. Then the same tasks are timed against the official Java CLI.](docs/media/jenkins-cli-demo.webp)](https://jatinbansal1998.github.io/jenkins-cli/#demo)
+
+A real Claude Code session, trimmed and sped up.
+[Watch it as a video](https://jatinbansal1998.github.io/jenkins-cli/#demo).
 
 ## Built for agents
 
@@ -371,30 +374,27 @@ The full list of error codes and their exit codes is in
 
 ## Performance
 
-Measured on `v2.0.1` (Rust) against `v1.1.1`, the last TypeScript release.
-Medians of 30 runs on a 4 vCPU AMD EPYC Linux VM against a local Jenkins
-2.568.1 with 2,045 jobs (20 team folders × 100 services, 2,002 built; 746 KB
-warm job cache), output to `/dev/null`. Wall time from `hyperfine -N --warmup 3`,
-CPU time (user + sys) from `wait4()`, peak memory from `/usr/bin/time -v`.
+Jenkins ships its own command line, `jenkins-cli.jar`, which starts a Java
+virtual machine for every command. Medians of 30 runs of the jar (2.568.1,
+Temurin 21) and `jenkins-cli` `v2.0.1` on a 4 vCPU Linux VM against a local
+Jenkins with 2,045 jobs. `(N×)` is how many times longer the jar takes:
 
-| Command                            | Wall time, TS → Rust  | CPU time, TS → Rust   | Peak memory, TS → Rust |
-| ---------------------------------- | --------------------- | --------------------- | ---------------------- |
-| `--version` (startup)              | 19.0 → 0.84 ms (23×)  | 23.3 → 0.64 ms (37×)  | 44.7 → 5.5 MiB         |
-| `--help`                           | 66.5 → 1.69 ms (39×)  | 123.5 → 1.98 ms (63×) | 85.4 → 6.1 MiB         |
-| `list --json` (2,045 jobs, cached) | 35.9 → 4.85 ms (7.4×) | 59.7 → 4.70 ms (13×)  | 74.0 → 9.8 MiB         |
-| `status --job … --json`            | 56.6 → 10.8 ms (5.3×) | 108.5 → 4.78 ms (23×) | 87.1 → 8.0 MiB         |
-| `history --job … --json`           | 55.5 → 11.9 ms (4.7×) | 105.0 → 6.33 ms (17×) | 86.0 → 8.1 MiB         |
-| `logs --tail 200` (4.9 MB console) | 82.1 → 26.4 ms (3.1×) | 118.7 → 6.14 ms (19×) | 89.3 → 8.1 MiB         |
-| `auth status --json`               | 29.6 → 4.22 ms (7.0×) | 53.6 → 2.29 ms (24×)  | 65.6 → 7.7 MiB         |
+| Task                           | `jenkins-cli.jar` | `jenkins-cli.jar -http` | `jenkins-cli` | Peak memory, jar → ours |
+| ------------------------------ | ----------------- | ----------------------- | ------------- | ----------------------- |
+| Print the version (startup)    | 94.6 ms (45×)     | —                       | 2.08 ms       | 45 → 12 MiB             |
+| Check the login                | 597 ms (41×)      | 179 ms (12×)            | 14.7 ms       | 56 → 12 MiB             |
+| Read a job's configuration     | 564 ms (32×)      | 169 ms (9.4×)           | 17.9 ms       | 56 → 12 MiB             |
+| Last 200 lines of a 4.9 MB log | 618 ms (10×)      | 222 ms (3.7×)           | 59.9 ms       | 57 → 12 MiB             |
+| The whole 4.9 MB log           | 656 ms (7.7×)     | 206 ms (2.4×)           | 84.7 ms       | 76 → 22 MiB             |
+| List jobs                      | 631 ms (6.4×)     | 209 ms (2.1×)           | 98.5 ms       | 58 → 20 MiB             |
 
-The `v2.0.1` linux-x64 binary is 12.0 MB (was 120.3 MB in `v1.1.1`) and its
-gzip tarball 5.0 MB (was 56.5 MB). Commands that call Jenkins gain less wall
-time because most of it is spent waiting on the controller: `logs` takes 26 ms
-but only 6 ms of CPU.
+Listing is not like for like: the jar prints the 63 top-level names, while
+`jenkins-cli` fetches all 2,045 jobs in every folder. The Linux x64 binary is
+12.0 MB and needs no Java; the jar is 12.2 MB plus a Java runtime.
 
-Full numbers—including cold job-cache runs, parallel build triggers, concurrent
-load throughput, and hot-path micro-benchmarks—are in
-[Performance benchmarks](docs/performance.md) and on the
+The method, spread, a tuned-JVM run, cached and cold job lists, and
+release-to-release history are in
+[Performance benchmarks](docs/performance.md); charts are on the
 [project site](https://jatinbansal1998.github.io/jenkins-cli/#benchmarks).
 
 ### Compressed responses
