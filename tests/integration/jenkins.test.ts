@@ -354,12 +354,29 @@ describe.skipIf(!integrationEnabled)(
         const events = logs.stdout
           .split("\n")
           .filter(Boolean)
-          .map((line) => JSON.parse(line) as { type: string });
+          .map(
+            (line) =>
+              JSON.parse(line) as {
+                type: string;
+                offset: number;
+                nextOffset: number;
+                text: string;
+              },
+          );
+        // Jenkins decides how many chunks a log arrives in; they must join up.
+        const chunks = events.slice(1, -1);
         expect(events.map((event) => event.type)).toEqual([
           "start",
-          "chunk",
+          ...chunks.map(() => "chunk"),
           "complete",
         ]);
+        expect(chunks.map((chunk) => chunk.offset)).toEqual([
+          0,
+          ...chunks.slice(0, -1).map((chunk) => chunk.nextOffset),
+        ]);
+        expect(chunks.map((chunk) => chunk.text).join("")).toContain(
+          "structured:",
+        );
 
         const queued = parseJson<{
           data: { queueUrl: string; queued: boolean };
