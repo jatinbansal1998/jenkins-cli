@@ -168,8 +168,9 @@ jobs:
           NO_COLOR: "1"
         run: bun run test:harness
 
-  # A fat-LTO release build takes minutes, so each OS builds it once here and
-  # the Jenkins integration jobs download it instead of each building their own.
+  # Build the host CLI once per OS for the Jenkins integration jobs. Integration
+  # tests only need a working binary, not fat-LTO / single-CGU release optimization;
+  # release-build.yml keeps Cargo.toml's fat LTO for published binaries.
   build-cli:
     name: Build CLI (${{ matrix.os }})
     needs: changes
@@ -186,6 +187,9 @@ jobs:
             target: windows-x64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
+    env:
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
     steps:
       - uses: actions/checkout@v7
         with:
