@@ -10,14 +10,14 @@ const STEPS = [
     at: [2.9, 6.9],
     clock: [0, 0],
     typing: 2.4,
-    caption: "One prompt.",
+    caption: "Ask Claude Code to fix it.",
   },
   {
     who: "Claude runs ",
     type: "jenkins-cli history --job shop/checkout-api --limit 8 --json",
     at: [6.9, 11.7],
     clock: [0, 6.2],
-    caption: "One call finds the stage and the commit.",
+    caption: "One call finds the failed stage and commit.",
     out: [
       '{ [b]"ok": true[/], "command": "history", "data": [{',
       '    "number": 4, [r]"result": "FAILURE"[/], …',
@@ -33,7 +33,7 @@ const STEPS = [
     type: "jenkins-cli logs --job shop/checkout-api --build 4 --failed --plain",
     at: [11.7, 16.1],
     clock: [6.2, 9.5],
-    caption: "Only the failing stage's log.",
+    caption: "Reads only the failing stage's log.",
     out: [
       "+ java -cp build/classes TestRunner",
       "[r]FAIL  CartTest.discountIsRoundedOnce[/]",
@@ -50,7 +50,7 @@ const STEPS = [
     at: [16.1, 20.1],
     clock: [9.5, 28.5],
     wide: true,
-    caption: "Claude fixes the rounding and pushes.",
+    caption: "Claude fixes Cart.java and pushes.",
     out: [
       "  public BigDecimal total() { …",
       "[r]-   return lines.stream()[/]",
@@ -67,7 +67,7 @@ const STEPS = [
     at: [20.1, 26.4],
     clock: [28.5, 46],
     outAt: 4.4,
-    caption: "Builds it and waits for the result.",
+    caption: "Starts build 5 and waits for the result.",
     out: [
       '{ [b]"ok": true[/], "command": "build", "data": {',
       '    "job": "shop/checkout-api", …',
@@ -261,7 +261,7 @@ function render(t) {
 
   $("headline").style.top = "256px";
   $("headline").textContent =
-    t < WIN ? "The build broke." : "Green in 46 seconds.";
+    t < WIN ? "A Jenkins build failed." : "Green in 46 seconds.";
   $("headline").style.opacity =
     t < WIN
       ? 1 - ease((t - HERO_END + 0.5) / 0.25)
