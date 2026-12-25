@@ -75,13 +75,14 @@ describe.skipIf(!jenkinsUrl)("past fixes on real Jenkins", () => {
 
   // decodeURIComponent throws on "%+A", so 1.x refused this source. The
   // port's hex parser took it as a newline and sent the createItem POST.
-  test("create --copy-from refuses a source URL with a malformed escape", async () => {
+  test("job create --copy-from refuses a source URL with a malformed escape", async () => {
     const suffix = Date.now().toString(36);
     const refused = `cli-bad-escape-copy-${suffix}`;
     const copied = `cli-good-escape-copy-${suffix}`;
     await withCliHome(async (home) => {
       try {
         const bad = await invokeCli(home, [
+          "job",
           "create",
           refused,
           "--copy-from",
@@ -94,6 +95,7 @@ describe.skipIf(!jenkinsUrl)("past fixes on real Jenkins", () => {
         expect((await get(`/job/${refused}/api/json`)).status).toBe(404);
 
         const good = await invokeCli(home, [
+          "job",
           "create",
           copied,
           "--copy-from",

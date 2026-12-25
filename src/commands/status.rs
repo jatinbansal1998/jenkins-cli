@@ -1,5 +1,6 @@
-//! `status`: a job's last build, or one exact build; interactively, several
-//! picked jobs and a follow-up menu. `--watch` then runs `wait`.
+//! `status`: a job's last build, or one exact build; with `--changes`,
+//! includes trigger causes and SCM commits; interactively, several picked jobs
+//! and a follow-up menu.
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -8,24 +9,25 @@ use chrono::Utc;
 use futures_util::{StreamExt, stream};
 use serde::Serialize;
 
-use super::wait::run_wait;
+use super::changes::{JsonPagination, parse_limit, render_changes};
 use super::{
     build_selector, check_job_exclusivity, dispatch_job_menu_action, job_query, open_session,
 };
 use crate::cli::args::GlobalArgs;
 use crate::cli::commands::StatusArgs;
 use crate::context::Context;
-use crate::error::CliError;
+use crate::error::{CliError, ErrorCode};
 use crate::flows::{ActionEffect, Terminal, menu_action_result, run_status_flow};
 use crate::format::json::{JsonBuild, json_build};
 use crate::format::status::{format_status_details, format_status_summary};
+use crate::jenkins::changes::{ChangeFilter, select_changes};
 use crate::jenkins::client::JENKINS_READ_LIMIT;
-use crate::jenkins::models::BuildStatus;
+use crate::jenkins::models::{BuildCause, BuildChangeSet, BuildChangesReport, BuildStatus};
 use crate::jenkins::urls::{normalize_job_url, normalize_optional_job_url};
 use crate::jobs::state::{
     known_stage_total, record_known_stage_total, record_recent_job, record_recent_jobs,
 };
-use crate::output::{emit_json_success, print_hint, print_line, print_ok};
+use crate::output::{emit_json_success, print_hint, print_line, print_ok, write_stdout};
 use crate::session::{OutputMode, Session};
 use crate::targets::{
     JobTarget, ResolvedTarget, SelectorArgs, UrlFlag, normalize_controller_target_url,
@@ -39,10 +41,44 @@ struct StatusJson {
     #[serde(skip_serializing_if = "Option::is_none")]
     job_state: Option<&'static str>,
     build: Option<JsonBuild>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    causes: Option<Vec<BuildCause>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    change_sets: Option<Vec<BuildChangeSet>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pagination: Option<JsonPagination>,
 }
 
-pub async fn run(ctx: &Context, global: &GlobalArgs, args: &StatusArgs) -> Result<u8, CliError> {
+struct ChangesRequest<'a> {
+    limit: u64,
+    paths: bool,
+    filter: &'a ChangeFilter,
+}
+
+pub async fn run(
+    ctx: &Context,
+    global: &GlobalArgs,
+    args: &StatusArgs,
+    limit_passed: bool,
+) -> Result<u8, CliError> {
     let session = &open_session(ctx, global, "status")?;
+    let filter = args.filter.filter();
+    let wants_changes = args.changes || args.paths || !filter.is_empty();
+    if limit_passed && !wants_changes {
+        return Err(CliError::usage(
+            "--limit requires --changes.",
+            vec!["Pass --changes to include build trigger causes and commits.".to_string()],
+        ));
+    }
+    let changes_req = if wants_changes {
+        Some(ChangesRequest {
+            limit: parse_limit(args.limit)?,
+            paths: args.paths,
+            filter: &filter,
+        })
+    } else {
+        None
+    };
     let selector = build_selector(
         &args.job,
         args.build.build.as_deref(),
@@ -50,15 +86,10 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &StatusArgs) -> Resul
         None,
     )?;
     if session.mode == OutputMode::Json {
-        if args.watch {
-            return Err(CliError::usage(
-                "Cannot combine --watch with --json.",
-                vec!["The --json output is a single document. Drop --watch or --json.".to_string()],
-            ));
-        }
-        return run_json(ctx, session, &selector).await.map(|()| 0);
+        return run_json(ctx, session, &selector, changes_req.as_ref())
+            .await
+            .map(|()| 0);
     }
-    let interval = args.interval.interval.as_deref();
     let non_interactive = !session.interactive();
     let has_exact = selector.build.is_some()
         || args
@@ -66,46 +97,29 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &StatusArgs) -> Resul
             .build_url
             .as_deref()
             .is_some_and(|u| !u.trim().is_empty());
+    if let Some(req) = &changes_req {
+        run_text_with_changes(ctx, session, &selector, req, non_interactive).await?;
+        return Ok(0);
+    }
     if has_exact {
-        let build_url = run_exact(ctx, session, &selector, non_interactive).await?;
-        if !args.watch {
-            return Ok(0);
-        }
-        let s = SelectorArgs {
-            build_url: Some(build_url),
-            ..SelectorArgs::default()
-        };
-        return Ok(
-            run_wait(ctx, session, &s, interval, None, non_interactive, false)
-                .await?
-                .exit_code(),
-        );
+        run_exact(ctx, session, &selector, non_interactive).await?;
+        return Ok(0);
     }
     let job = job_query(&args.job)?;
     check_job_exclusivity(job.as_deref(), args.job.job_url.as_deref())?;
     if !non_interactive {
-        return run_interactive(
-            ctx,
-            session,
-            job,
-            args.job.job_url.clone(),
-            args.watch,
-            interval,
-        )
-        .await;
+        return run_interactive(ctx, session, job, args.job.job_url.clone()).await;
     }
     let target =
         resolve_job_target(session, job.as_deref(), args.job.job_url.as_deref(), true).await?;
-    show_job(ctx, session, target, args.watch, interval).await
+    show_job(ctx, session, target).await
 }
 
-/// The job's last build, once, then `--watch`; the list menu's status too.
+/// The job's last build, once; the list menu's status too.
 pub async fn show_job(
-    ctx: &Context,
+    _ctx: &Context,
     session: &Session,
     target: JobTarget,
-    watch: bool,
-    interval: Option<&str>,
 ) -> Result<u8, CliError> {
     let ((), status) = tokio::join!(
         record_recent_job(
@@ -116,16 +130,8 @@ pub async fn show_job(
         session.client.get_job_status(&target.job_url),
     );
     let status = status?;
-    if render_job_status(session, &target, &status).await.is_none() || !watch {
-        return Ok(0);
-    }
-    let s = SelectorArgs {
-        job_url: Some(target.job_url),
-        ..SelectorArgs::default()
-    };
-    Ok(run_wait(ctx, session, &s, interval, None, true, false)
-        .await?
-        .exit_code())
+    render_job_status(session, &target, &status).await;
+    Ok(0)
 }
 
 async fn render_job_status(
@@ -168,8 +174,6 @@ async fn run_interactive(
     session: &Session,
     job: Option<String>,
     job_url: Option<String>,
-    watch: bool,
-    interval: Option<&str>,
 ) -> Result<u8, CliError> {
     let exit_code = Cell::new(0);
     let mut job_url = normalize_optional_job_url(job_url.as_deref())
@@ -210,13 +214,6 @@ async fn run_interactive(
                 target.job_url.clone(),
                 format!("{}/{build_number}/", normalize_job_url(&target.job_url)),
             );
-            if watch {
-                let s = SelectorArgs {
-                    job_url: Some(target.job_url.clone()),
-                    ..SelectorArgs::default()
-                };
-                run_wait(ctx, session, &s, interval, None, false, false).await?;
-            }
         }
 
         let primary = match targets.as_slice() {
@@ -239,7 +236,7 @@ async fn run_interactive(
                     &target.job_url,
                     &target.job_label,
                     shown,
-                    interval,
+                    None,
                     &exit_code,
                 )
                 .await;
@@ -269,23 +266,50 @@ async fn fetch_exact_build(
     Ok((status?, job_state(disabled)))
 }
 
+async fn fetch_changes(
+    session: &Session,
+    build_url: &str,
+    req: &ChangesRequest<'_>,
+) -> Result<BuildChangesReport, CliError> {
+    session
+        .client
+        .get_build_changes(build_url, req.filter.fetch_limit(req.limit), req.paths)
+        .await
+}
+
+fn no_builds_error(job_label: &str) -> CliError {
+    CliError::new(
+        ErrorCode::NoBuilds,
+        format!("No builds found for {job_label}."),
+        vec!["Trigger a build first, or pass --build <number> or --build-url <url>.".to_string()],
+    )
+}
+
 async fn run_json(
     ctx: &Context,
     session: &Session,
     selector: &SelectorArgs,
+    changes_req: Option<&ChangesRequest<'_>>,
 ) -> Result<(), CliError> {
-    let data = match resolve_build_selector(session, selector, true).await? {
+    let (job, job_state, build, report) = match resolve_build_selector(session, selector, true)
+        .await?
+    {
         ResolvedTarget::Build {
             job_url,
             job_label,
             build_url,
             ..
         } => {
-            let (status, state) = fetch_exact_build(ctx, session, &job_url, &build_url).await?;
-            StatusJson {
-                job: job_label,
-                job_state: state,
-                build: Some(json_build(&status)),
+            if let Some(req) = changes_req {
+                let (exact, report) = tokio::join!(
+                    fetch_exact_build(ctx, session, &job_url, &build_url),
+                    fetch_changes(session, &build_url, req),
+                );
+                let (status, state) = exact?;
+                (job_label, state, Some(json_build(&status)), Some(report?))
+            } else {
+                let (status, state) = fetch_exact_build(ctx, session, &job_url, &build_url).await?;
+                (job_label, state, Some(json_build(&status)), None)
             }
         }
         ResolvedTarget::Job(target) => {
@@ -298,13 +322,38 @@ async fn run_json(
                 session.client.get_job_status(&target.job_url),
             );
             let status = status?;
-            StatusJson {
-                job: target.job_label,
-                job_state: job_state(status.disabled),
-                build: status
-                    .build_number
-                    .filter(|&n| n != 0)
-                    .map(|_| json_build(&status)),
+            let state = job_state(status.disabled);
+            let has_build = status.build_number.filter(|&n| n != 0).is_some();
+            if let Some(req) = changes_req {
+                if !has_build {
+                    return Err(no_builds_error(&target.job_label));
+                }
+                let build_url = status
+                    .build_url
+                    .as_deref()
+                    .filter(|u| !u.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| {
+                        format!(
+                            "{}/{}/",
+                            normalize_job_url(&target.job_url),
+                            status.build_number.unwrap_or(0)
+                        )
+                    });
+                let report = fetch_changes(session, &build_url, req).await?;
+                (
+                    target.job_label,
+                    state,
+                    Some(json_build(&status)),
+                    Some(report),
+                )
+            } else {
+                (
+                    target.job_label,
+                    state,
+                    has_build.then(|| json_build(&status)),
+                    None,
+                )
             }
         }
         ResolvedTarget::Queue { .. } => {
@@ -314,7 +363,108 @@ async fn run_json(
             ));
         }
     };
-    emit_json_success("status", &data);
+    let (causes, change_sets, pagination) = match (changes_req, report) {
+        (Some(req), Some(report)) => {
+            let selected = select_changes(&report.change_sets, req.filter, req.limit);
+            (
+                Some(report.causes),
+                Some(selected.change_sets),
+                Some(JsonPagination {
+                    limit: req.limit,
+                    returned: selected.returned,
+                    total: (!selected.truncated).then_some(selected.returned),
+                    truncated: selected.truncated,
+                }),
+            )
+        }
+        _ => (None, None, None),
+    };
+    emit_json_success(
+        "status",
+        &StatusJson {
+            job,
+            job_state,
+            build,
+            causes,
+            change_sets,
+            pagination,
+        },
+    );
+    Ok(())
+}
+
+async fn run_text_with_changes(
+    ctx: &Context,
+    session: &Session,
+    selector: &SelectorArgs,
+    req: &ChangesRequest<'_>,
+    non_interactive: bool,
+) -> Result<(), CliError> {
+    let report = match resolve_build_selector(session, selector, non_interactive).await? {
+        ResolvedTarget::Build {
+            job_url,
+            job_label,
+            build_url,
+            build_number,
+        } => {
+            let (exact, report) = tokio::join!(
+                fetch_exact_build(ctx, session, &job_url, &build_url),
+                fetch_changes(session, &build_url, req),
+            );
+            let (status, state) = exact?;
+            let report = report?;
+            let url = status
+                .build_url
+                .clone()
+                .filter(|u| !u.is_empty())
+                .unwrap_or(build_url);
+            let number = status.build_number.unwrap_or(build_number as i64);
+            print_status(
+                session,
+                &status,
+                &job_url,
+                &url,
+                &format_status_summary(&job_label, number, &status.result_label(), true),
+                state,
+            )
+            .await;
+            report
+        }
+        ResolvedTarget::Job(target) => {
+            let ((), status) = tokio::join!(
+                record_recent_job(
+                    &session.cache_dir,
+                    &session.env.jenkins_url,
+                    &target.job_url,
+                ),
+                session.client.get_job_status(&target.job_url),
+            );
+            let status = status?;
+            let Some(build_number) = status.build_number.filter(|&n| n != 0) else {
+                return Err(no_builds_error(&target.job_label));
+            };
+            let build_url = status
+                .build_url
+                .as_deref()
+                .filter(|u| !u.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| {
+                    format!("{}/{build_number}/", normalize_job_url(&target.job_url))
+                });
+            let report = fetch_changes(session, &build_url, req).await?;
+            render_job_status(session, &target, &status).await;
+            report
+        }
+        ResolvedTarget::Queue { .. } => {
+            return Err(CliError::usage(
+                "Status requires a build or job target.",
+                vec![],
+            ));
+        }
+    };
+    let selected = select_changes(&report.change_sets, req.filter, req.limit);
+    print_line("");
+    write_stdout(&render_changes(&report, &selected, req.limit));
     Ok(())
 }
 

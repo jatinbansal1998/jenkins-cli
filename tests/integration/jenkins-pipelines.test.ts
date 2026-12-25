@@ -465,7 +465,7 @@ describe.skipIf(!integrationEnabled)(
         );
 
         const beforeRerunNumber = history.data[0]?.number ?? 0;
-        await runCli(home, ["rerun", "--job-url", branchJobUrl]);
+        await runCli(home, ["build", "--rerun", "--job-url", branchJobUrl]);
         const rerunBuildUrl = await waitForNewBuild(
           home,
           branchJobUrl,
@@ -833,9 +833,15 @@ describe.skipIf(!integrationEnabled)(
           };
         };
         const noScmChanges = parseJson<ChangesDocument>(
-          await runCli(home, ["changes", "--job-url", noScmJobUrl, "--json"]),
+          await runCli(home, [
+            "status",
+            "--changes",
+            "--job-url",
+            noScmJobUrl,
+            "--json",
+          ]),
         );
-        expect(noScmChanges).toMatchObject({ ok: true, command: "changes" });
+        expect(noScmChanges).toMatchObject({ ok: true, command: "status" });
         expect(noScmChanges.data.causes[0]).toMatchObject({
           type: "user",
           userId: "integration-test",
@@ -915,7 +921,8 @@ describe.skipIf(!integrationEnabled)(
         ]);
         const commitChanges = parseJson<ChangesDocument>(
           await runCli(home, [
-            "changes",
+            "status",
+            "--changes",
             "--job-url",
             revisionsJobUrl,
             "--json",
@@ -966,7 +973,8 @@ describe.skipIf(!integrationEnabled)(
         const commitBuild = commitChanges.data.build.number;
         const pinnedWithPaths = parseJson<ChangesDocument>(
           await runCli(home, [
-            "changes",
+            "status",
+            "--changes",
             "--job-url",
             revisionsJobUrl,
             "--build",
@@ -988,7 +996,8 @@ describe.skipIf(!integrationEnabled)(
         expect(pathsByRepo.get("backend-api")).toEqual(["release-notes.md"]);
 
         const human = await runCli(home, [
-          "changes",
+          "status",
+          "--changes",
           "--job-url",
           revisionsJobUrl,
         ]);
@@ -1005,7 +1014,8 @@ describe.skipIf(!integrationEnabled)(
         expect(human.output).not.toContain("Affected paths:");
 
         const humanWithPaths = await runCli(home, [
-          "changes",
+          "status",
+          "--changes",
           "--job-url",
           revisionsJobUrl,
           "--paths",
@@ -1023,7 +1033,8 @@ describe.skipIf(!integrationEnabled)(
         ]);
         const rerunChanges = parseJson<ChangesDocument>(
           await runCli(home, [
-            "changes",
+            "status",
+            "--changes",
             "--job-url",
             revisionsJobUrl,
             "--json",
@@ -1035,7 +1046,8 @@ describe.skipIf(!integrationEnabled)(
         // A missing build keeps its stable error code in JSON.
         const missing = parseJson<{ ok: boolean; error: { code: string } }>(
           await runCliExpectFailure(home, [
-            "changes",
+            "status",
+            "--changes",
             "--job-url",
             revisionsJobUrl,
             "--build",
@@ -1215,7 +1227,8 @@ describe.skipIf(!integrationEnabled)(
           };
         }>(
           await runCli(home, [
-            "changes",
+            "status",
+            "--changes",
             "--job-url",
             jobUrl,
             "--build",
@@ -1318,7 +1331,8 @@ describe.skipIf(!integrationEnabled)(
           data: { pagination: { returned: number; truncated: boolean } };
         }>(
           await runCli(home, [
-            "changes",
+            "status",
+            "--changes",
             "--job-url",
             jobUrl,
             "--build",
@@ -1983,7 +1997,7 @@ describe.skipIf(!integrationEnabled)(
           slowJobUrl,
           "--without-params",
         ]);
-        const running = await pollCli(home, ["run"], (result) =>
+        const running = await pollCli(home, ["queue", "--running"], (result) =>
           result.output.includes("cli-slow #"),
         );
         const slowBuildUrl = running.output.match(
@@ -2758,11 +2772,12 @@ describe.skipIf(!integrationEnabled)(
       });
     }, 180_000);
 
-    test("edits a Pipeline job's script through config --apply", async () => {
+    test("edits a Pipeline job's script through job config --apply", async () => {
       await withCliHome(async (home) => {
         const name = `cli-config-edit-${Date.now().toString(36)}`;
         const jobUrl = parseJson<{ data: { url: string } }>(
           await runCli(home, [
+            "job",
             "create",
             name,
             "--copy-from",
@@ -2771,7 +2786,7 @@ describe.skipIf(!integrationEnabled)(
           ]),
         ).data.url;
         const readConfig = async (): Promise<string> =>
-          (await runCli(home, ["config", "--job-url", jobUrl])).stdout;
+          (await runCli(home, ["job", "config", "--job-url", jobUrl])).stdout;
 
         const original = await readConfig();
         expect(original).toContain("pipeline-prepare");
@@ -2783,6 +2798,7 @@ describe.skipIf(!integrationEnabled)(
         );
         const applied = parseJson(
           await runCli(home, [
+            "job",
             "config",
             "--job-url",
             jobUrl,
@@ -2793,7 +2809,7 @@ describe.skipIf(!integrationEnabled)(
         );
         expect(applied).toEqual({
           ok: true,
-          command: "config",
+          command: "job config",
           data: { url: jobUrl.replace(/\/$/, "") },
         });
         const edited = await readConfig();
@@ -2822,6 +2838,7 @@ describe.skipIf(!integrationEnabled)(
         const beforeRejected = await readConfig();
         await Bun.write(configPath, "<flow-definition>");
         const rejected = await runCliExpectFailure(home, [
+          "job",
           "config",
           "--job-url",
           jobUrl,
@@ -2855,7 +2872,7 @@ describe.skipIf(!integrationEnabled)(
         for (const args of [
           ["build", "--job-url", jobUrl, "--json"],
           ["cancel", "--job-url", jobUrl, "--json"],
-          ["rerun", "--job-url", jobUrl, "--json"],
+          ["build", "--rerun", "--job-url", jobUrl, "--json"],
           [
             "replay",
             "--build-url",
@@ -2864,7 +2881,15 @@ describe.skipIf(!integrationEnabled)(
             "Jenkinsfile",
             "--json",
           ],
-          ["config", "--job-url", jobUrl, "--apply", "config.xml", "--json"],
+          [
+            "job",
+            "config",
+            "--job-url",
+            jobUrl,
+            "--apply",
+            "config.xml",
+            "--json",
+          ],
           ["input", "approve", "--job-url", jobUrl, "--yes", "--json"],
           ["input", "abort", "--job-url", jobUrl, "--yes", "--json"],
           [
@@ -2915,7 +2940,7 @@ describe.skipIf(!integrationEnabled)(
       });
     }, 120_000);
 
-    test("build --watch, wait, status --watch, and replay --follow exit with a code per build result", async () => {
+    test("build --watch, build --rerun --watch, wait, and replay --follow exit with a code per build result", async () => {
       await withCliHome(async (home) => {
         const jobUrl = `${jenkinsUrl}/job/cli-build-results/`;
         const scriptPath = join(home, "Jenkinsfile");
@@ -2952,14 +2977,18 @@ describe.skipIf(!integrationEnabled)(
             parseJson<{ data: { result: string } }>(waited).data.result,
           ).toBe(outcome);
 
-          const status = await invokeCli(home, [
-            "status",
+          const rerunWatched = await invokeCli(home, [
+            "build",
+            "--rerun",
             "--build-url",
             receipt.data.buildUrl,
             "--watch",
-            "--non-interactive",
+            "--json",
           ]);
-          expect(status.exitCode, status.output).toBe(exitCode);
+          expect(rerunWatched.exitCode, rerunWatched.output).toBe(exitCode);
+          expect(
+            parseJson<{ data: { result: string } }>(rerunWatched).data.result,
+          ).toBe(outcome);
 
           // The replay copies OUTCOME from the source build.
           const printed = await runCli(home, [

@@ -341,7 +341,7 @@ describe.skipIf(!jenkinsUrl || process.platform === "win32")(
         );
         const session = await observeInteractiveCli(
           home,
-          ["params", "--job", "zzzz", "--no-banner"],
+          ["job", "params", "--job", "zzzz", "--no-banner"],
           [
             // The picker opens on the typo; correct it to the cached job.
             {
@@ -419,7 +419,7 @@ describe.skipIf(!jenkinsUrl || process.platform === "win32")(
           // highlights the multibranch sub-job first; Enter picks it.
           const rootPick = await observeInteractiveCli(
             home,
-            ["params", "--no-banner"],
+            ["job", "params", "--no-banner"],
             [
               { text: "from git: demo-app @ feature/infer", input: "" },
               {
@@ -442,7 +442,7 @@ describe.skipIf(!jenkinsUrl || process.platform === "win32")(
           await runGit("-C", checkout, "switch", "main");
           const workerPick = await observeInteractiveCli(
             home,
-            ["params", "--no-banner"],
+            ["job", "params", "--no-banner"],
             [
               { text: "from git: demo-app @ main", input: "" },
               {

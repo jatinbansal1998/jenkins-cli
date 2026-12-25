@@ -19,7 +19,7 @@ use crate::update::command::{UpdateOptions, run_update, run_update_check_json};
 use crate::update::github::{GITHUB_API_BASE, GitHub};
 use crate::update::state::read_update_state;
 use crate::update::{auto, policy};
-use commands::{Cli, Command};
+use commands::{Cli, Command, JobCommand};
 use help::{HelpContext, help_catalog, render_full_help, render_help, supports_json};
 use startup::StartupFlags;
 use usage::ArgScan;
@@ -183,7 +183,12 @@ async fn run_command(cli: &Cli, norm: &[String], ctx: &Context) -> Result<u8, Cl
     let res = match &cli.command {
         None => return cmd::list::run(ctx, &cli.global, &cli.list).await,
         Some(Command::List(a)) => return cmd::list::run(ctx, &cli.global, &a.options).await,
-        Some(Command::Status(a)) => return cmd::status::run(ctx, &cli.global, a).await,
+        Some(Command::Status(a)) => {
+            let limit_passed = norm
+                .iter()
+                .any(|t| t == "--limit" || t.starts_with("--limit="));
+            return cmd::status::run(ctx, &cli.global, a, limit_passed).await;
+        }
         Some(Command::Wait(a)) => return cmd::wait::run(ctx, &cli.global, a).await,
         Some(Command::Logs(a)) => return cmd::logs::run(ctx, &cli.global, a).await,
         Some(Command::Replay(a)) => return cmd::replay::run(ctx, &cli.global, a).await,
@@ -195,24 +200,23 @@ async fn run_command(cli: &Cli, norm: &[String], ctx: &Context) -> Result<u8, Cl
             return cmd::build::run(ctx, &cli.global, a, bp).await;
         }
         Some(Command::Auth { command }) => cmd::auth::run(ctx, &cli.global, command).await,
-        Some(Command::Changes(a)) => cmd::changes::run(ctx, &cli.global, a).await,
+        Some(Command::Job { command }) => match command {
+            JobCommand::Params(a) => cmd::params::run(ctx, &cli.global, a).await,
+            JobCommand::Config(a) => {
+                let n = norm
+                    .iter()
+                    .filter(|t| *t == "--apply" || t.starts_with("--apply="))
+                    .count();
+                cmd::config::run(ctx, &cli.global, a, n).await
+            }
+            JobCommand::Create(a) => cmd::create::run(ctx, &cli.global, a).await,
+        },
         Some(Command::Artifacts(a)) => cmd::artifacts::run(ctx, &cli.global, a).await,
         Some(Command::Tests(a)) => cmd::tests::run(ctx, &cli.global, a).await,
         Some(Command::History(a)) => cmd::history::run(ctx, &cli.global, a).await,
-        Some(Command::Params(a)) => cmd::params::run(ctx, &cli.global, a).await,
-        Some(Command::Config(a)) => {
-            let n = norm
-                .iter()
-                .filter(|t| *t == "--apply" || t.starts_with("--apply="))
-                .count();
-            cmd::config::run(ctx, &cli.global, a, n).await
-        }
         Some(Command::Queue(a)) => cmd::queue::run(ctx, &cli.global, a).await,
         Some(Command::Nodes(a)) => cmd::nodes::run(ctx, &cli.global, a).await,
-        Some(Command::Run(a)) => cmd::run::run(ctx, &cli.global, a).await,
         Some(Command::Cancel(a)) => cmd::cancel::run(ctx, &cli.global, a).await,
-        Some(Command::Rerun(a)) => cmd::rerun::run(ctx, &cli.global, a).await,
-        Some(Command::Create(a)) => cmd::create::run(ctx, &cli.global, a).await,
         Some(Command::Input { command }) => cmd::input::run(ctx, &cli.global, command).await,
         Some(Command::RefreshJobCache) => cmd::refresh_job_cache::run(ctx).await,
         Some(Command::RefreshVersionPolicy) => {

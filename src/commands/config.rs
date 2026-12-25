@@ -29,14 +29,14 @@ pub async fn run(
             vec!["Remove the extra --apply and try again.".to_string()],
         ));
     }
-    let session = open_session(ctx, global, "config")?;
+    let session = open_session(ctx, global, "job config")?;
     let job = job_query(&args.job)?;
     check_job_exclusivity(job.as_deref(), args.job.job_url.as_deref())?;
     let non_interactive = !session.interactive();
     let Some(path) = &args.apply else {
         if session.mode == OutputMode::Json {
             return Err(CliError::usage(
-                "config prints raw XML; --json only works with --apply.",
+                "job config prints raw XML; --json only works with --apply.",
                 vec!["Drop --json to print the config, or pass --apply <file>.".to_string()],
             ));
         }
@@ -70,7 +70,7 @@ pub async fn run(
         .await?;
     if session.mode == OutputMode::Json {
         emit_json_success(
-            "config",
+            "job config",
             &Applied {
                 url: target.job_url,
             },

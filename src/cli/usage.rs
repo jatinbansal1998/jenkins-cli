@@ -18,6 +18,7 @@ pub fn usage_error(error: &clap::Error, root: &clap::Command, scan: &ArgScan) ->
                 "Choose an auth command: login, status, list, use, current, rename, or logout."
                     .into(),
             ),
+            [s] if s == "job" => Some("Choose a job command: params, config, create".into()),
             [s] if s == "input" => Some("Choose an input command: list, approve, abort".into()),
             _ => None,
         })

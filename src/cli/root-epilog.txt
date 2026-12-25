@@ -21,8 +21,8 @@ Examples:
       Stream the uniquely named Pipeline stage.
   $0 tests --job api --failed
       Summarize the latest completed build's tests and show failures.
-  $0 changes --job api --build 128 --json
-      Trigger causes and commits contained in one build.
+  $0 status --job api --build 128 --changes --json
+      Build status plus trigger causes and commits contained in one build.
   $0 artifacts --job api --download --dest ./out --non-interactive
       Download the last build's artifacts.
   $0 input list --job deploy --build 128 --json
@@ -32,14 +32,14 @@ Examples:
   $0 auth logout --all --non-interactive
       Remove all locally stored credentials.
 
-Job selection (build, status, history, wait, logs, tests, changes, artifacts, cancel, rerun, replay, input, params, config):
+Job selection (build, status, history, wait, logs, tests, artifacts, cancel, replay, input, job params, job config):
   [job-name]        Fuzzy match on job name or description (positional form)
   --job <text>      Fuzzy match on job name or description (uses the local job cache)
   --job-url <url>   Exact Jenkins job URL (skips the cache and search)
   The positional form and --job are equivalent; if both are passed, they must match.
   With no job argument or flag, an interactive job picker opens (requires a TTY).
 
-Exact build selection (status, wait, logs, tests, changes, artifacts, cancel, rerun, replay, input):
+Exact build selection (build --rerun, status, wait, logs, tests, artifacts, cancel, replay, input):
   --build <n|alias> Positive build number, or one of lastSuccessful, lastStable,
                     lastFailed, lastCompleted; requires --job or --job-url
   --build-url <url> Complete numeric Jenkins build URL; cannot be combined with
@@ -51,17 +51,16 @@ Exact build selection (status, wait, logs, tests, changes, artifacts, cancel, re
 
 Scripting and AI agents:
   Pass --non-interactive to disable every prompt and fail fast; --json/--jsonl imply it.
-  --json: list, params, build, status, history, wait, tests, changes, artifacts,
-          run, cancel, config --apply, create, queue, nodes, rerun, replay,
+  --json: list, job params, job config --apply, job create, build, status,
+          history, wait, tests, artifacts, cancel, queue, nodes, replay,
           lint, input list/approve/abort,
           auth status/list/current, update --check, and help.
   --jsonl: logs.
   Output lines are prefixed OK: (success), ERROR: (failure), HINT: (guidance).
   Exit code is 0 on success and non-zero on any error. build --watch, wait,
-  replay --follow, and status --watch outside its menu exit 1 for FAILURE,
-  7 for UNSTABLE, 8 for ABORTED, 9 for NOT_BUILT; they and logs --follow exit 6
-  if Jenkins stays unavailable for 10 minutes. lint exits 1 for an invalid
-  Jenkinsfile.
+  and replay --follow exit 1 for FAILURE, 7 for UNSTABLE, 8 for ABORTED,
+  9 for NOT_BUILT; they and logs --follow exit 6 if Jenkins stays unavailable
+  for 10 minutes. lint exits 1 for an invalid Jenkinsfile.
   Run "$0 help --full" to print every command's full option reference at once.
   Run "$0 help --json" for the same catalog as one JSON document.
   Unsupported --json combinations fail with a clear message, never an unknown flag.
@@ -74,13 +73,13 @@ Command-specific options:
     --limit <n>      Print or return at most N jobs after filtering
     --json           Output a single JSON document (implies non-interactive)
 
-  params:
+  job params:
     [job-name]       Job name or description
     --job <text>     Job name or description
     --job-url <url>  Full Jenkins job URL
     --json           Output a single JSON document (implies non-interactive)
 
-  config:
+  job config:
     [job-name]       Job name or description
     --job <text>     Job name or description
     --job-url <url>  Full Jenkins job or folder URL
@@ -88,7 +87,7 @@ Command-specific options:
     --json           With --apply, output one update receipt
     Without --apply, prints the item's raw config.xml to stdout.
 
-  create:
+  job create:
     <name>              Name for the new item
     --config <file>     Path to a config.xml file for the new item (- for stdin)
     --copy-from <job>   Job name or URL to copy the new item from
@@ -102,6 +101,9 @@ Command-specific options:
     [job-name]             Job name or description
     --job <text>           Job name or description
     --job-url <url>        Full Jenkins job URL
+    --rerun                Rerun the last failed build (or --build/--build-url) with its recorded parameters
+    --build <n|alias>      Source build number or alias (with --rerun)
+    --build-url <url>      Full Jenkins build URL (with --rerun)
     --branch <name>        Branch name to build
     --branch-param <name>  Parameter name for the branch [default: BRANCH]
     --param KEY=VALUE      Custom build parameter (repeatable)
@@ -111,14 +113,15 @@ Command-specific options:
     --json                 Output one build receipt (implies non-interactive)
 
   status:
-    [job-name]       Job name or description
-    --job <text>     Job name or description
-    --job-url <url>  Full Jenkins job URL
+    [job-name]        Job name or description
+    --job <text>      Job name or description
+    --job-url <url>   Full Jenkins job URL
     --build <n|alias> Build number or alias such as lastSuccessful (with --job/--job-url)
     --build-url <url> Full Jenkins build URL
-    --watch          Watch selected build until completion [default: false]
-    --interval <dur> Watch polling interval (e.g. 2s, 1m) [default: {watch_interval}]
-    --json           Output a single JSON document (implies non-interactive)
+    --changes         Include build trigger causes and SCM commits [default: false]
+    --limit <n>       Show at most N changes (with --changes) [default: 20]
+    --paths           Include each change's affected file paths (implies --changes)
+    --json            Output a single JSON document (implies non-interactive)
 
   history:
     [job-name]       Job name or description
@@ -169,16 +172,6 @@ Command-specific options:
     --failed          Show failing cases, messages, and stack traces
     --json            Output a single JSON document (implies non-interactive)
 
-  changes:
-    [job-name]        Job name or description
-    --job <text>      Job name or description
-    --job-url <url>   Full Jenkins job URL
-    --build <n|alias> Build number or alias such as lastSuccessful (with --job/--job-url)
-    --build-url <url> Full Jenkins build URL
-    --limit <n>       Show at most N changes [default: 20]
-    --paths           Include each change's affected file paths
-    --json            Output a single JSON document (implies non-interactive)
-
   artifacts:
     [job-name]        Job name or description
     --job <text>      Job name or description
@@ -191,9 +184,6 @@ Command-specific options:
     --force           Overwrite existing files [default: false]
     --json            List artifacts as one JSON document
 
-  run:
-    --json  List running builds as one JSON document
-
   cancel:
     [job-name]        Job name or description
     --job <text>      Job name or description
@@ -204,20 +194,13 @@ Command-specific options:
     --json            Output one cancellation receipt
 
   queue:
-    --job <text>  Filter queued items to a job name
-    --json        Output normalized queue items
+    --job <text>  Filter queued or running builds to a job name
+    --running     List running builds instead of queued items [default: false]
+    --json        Output normalized queue items or running builds
 
   nodes:
     --offline-only  Show only offline nodes [default: false]
     --json          Output normalized nodes and executor summary
-
-  rerun:
-    [job-name]       Job name or description
-    --job <text>     Job name or description
-    --job-url <url>  Full Jenkins job URL
-    --build <n|alias> Build number or alias such as lastSuccessful (with --job/--job-url)
-    --build-url <url> Full Jenkins build URL
-    --json           Output source and new target receipt
 
   replay:
     [job-name]        Job name or description
@@ -309,11 +292,12 @@ Command-specific options:
                          read-only profile for this run only (never persisted)
     Make a profile read-only with "auth login --protected" (interactive login
     asks and defaults to no) or by setting "protected": true in the config file.
-    Blocked without the flag: build, cancel, create, config --apply, rerun,
-    rerun last build, replay, input approve/abort, and the same actions reached
-    from list/build/status/history menus. Everything that only reads (list,
-    params, config, status, wait, logs, tests, changes, history, queue, nodes,
-    artifacts, replay --print-script, lint, input list, auth) still works. A direct --url pointing
+    Blocked without the flag: build, build --rerun, cancel, job create,
+    job config --apply, rerun last build, replay, input approve/abort, and the
+    same actions reached from list/build/status/history menus. Everything that
+    only reads (list, job params, job config, status, wait, logs, tests,
+    history, queue, nodes, artifacts, replay --print-script, lint, input list,
+    auth) still works. A direct --url pointing
     at a read-only profile's controller is read-only too. Blocked runs exit
     non-zero; with --json they emit one document with code PROFILE_PROTECTED.
 

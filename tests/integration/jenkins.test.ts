@@ -54,7 +54,7 @@ describe.skipIf(!integrationEnabled)(
         expect((await runCli(home, ["queue"])).output).toContain(
           "queue is empty",
         );
-        expect((await runCli(home, ["run"])).output).toContain(
+        expect((await runCli(home, ["queue", "--running"])).output).toContain(
           "no running builds",
         );
 
@@ -302,9 +302,11 @@ describe.skipIf(!integrationEnabled)(
         expect(
           parseJson(await runCli(home, ["queue", "--json"])),
         ).toMatchObject({ ok: true, command: "queue", data: [] });
-        expect(parseJson(await runCli(home, ["run", "--json"]))).toMatchObject({
+        expect(
+          parseJson(await runCli(home, ["queue", "--running", "--json"])),
+        ).toMatchObject({
           ok: true,
-          command: "run",
+          command: "queue",
           data: [],
         });
 
@@ -422,7 +424,8 @@ describe.skipIf(!integrationEnabled)(
         expect(
           parseJson(
             await runCli(home, [
-              "rerun",
+              "build",
+              "--rerun",
               "--job-url",
               `${jenkinsUrl}/job/cli-structured-failure/`,
               "--json",
@@ -430,7 +433,7 @@ describe.skipIf(!integrationEnabled)(
           ),
         ).toMatchObject({
           ok: true,
-          command: "rerun",
+          command: "build",
           data: {
             source: { buildNumber: failed.data.buildNumber },
             target: expect.objectContaining({ jobUrl: expect.any(String) }),
@@ -511,9 +514,9 @@ describe.skipIf(!integrationEnabled)(
       await withCliHome(async (home) => {
         // No `list --refresh` first: a job-scoped command builds the cache.
         const params = parseJson(
-          await runCli(home, ["params", "--job", "cli-smoke", "--json"]),
+          await runCli(home, ["job", "params", "--job", "cli-smoke", "--json"]),
         );
-        expect(params).toMatchObject({ ok: true, command: "params" });
+        expect(params).toMatchObject({ ok: true, command: "job params" });
 
         const cachePath = await findJobCachePath(home);
         const lockPath = `${cachePath}.refreshing`;
@@ -581,10 +584,10 @@ describe.skipIf(!integrationEnabled)(
         await runCli(home, ["list", "--refresh", "--json"]);
 
         const positionalParams = parseJson(
-          await runCli(home, ["params", "cli-smoke", "--json"]),
+          await runCli(home, ["job", "params", "cli-smoke", "--json"]),
         );
         const optionParams = parseJson(
-          await runCli(home, ["params", "--job", "cli-smoke", "--json"]),
+          await runCli(home, ["job", "params", "--job", "cli-smoke", "--json"]),
         );
         expect(positionalParams.data).toEqual(optionParams.data);
 
@@ -662,9 +665,9 @@ describe.skipIf(!integrationEnabled)(
         }>(await runCli(home, ["history", "cli-failure", "--json"])).data[0]!
           .number;
 
-        expect((await runCli(home, ["rerun", "cli-failure"])).output).toContain(
-          "from failed build #",
-        );
+        expect(
+          (await runCli(home, ["build", "--rerun", "cli-failure"])).output,
+        ).toContain("from failed build #");
         await waitForNewBuild(
           home,
           `${jenkinsUrl}/job/cli-failure/`,
@@ -715,6 +718,7 @@ describe.skipIf(!integrationEnabled)(
         );
         const created = parseJson<{ data: { name: string; url: string } }>(
           await runCli(home, [
+            "job",
             "create",
             jobName,
             "--config",
@@ -724,11 +728,12 @@ describe.skipIf(!integrationEnabled)(
         );
         expect(created).toMatchObject({
           ok: true,
-          command: "create",
+          command: "job create",
           data: { name: jobName, url: `${jenkinsUrl}/job/${jobName}/` },
         });
 
         const createdConfig = await runCli(home, [
+          "job",
           "config",
           "--job-url",
           created.data.url,
@@ -754,10 +759,11 @@ describe.skipIf(!integrationEnabled)(
           ).output,
         ).toContain("created-by-cli");
 
-        // Jenkins holds a copied job until it is saved; create releases it,
+        // Jenkins holds a copied job until it is saved; job create releases it,
         // keeping the source's non-ASCII description intact.
         const builtCopy = parseJson<{ data: { url: string } }>(
           await runCli(home, [
+            "job",
             "create",
             `cli-copied-built-${suffix}`,
             "--copy-from",
@@ -766,7 +772,8 @@ describe.skipIf(!integrationEnabled)(
           ]),
         ).data.url;
         expect(
-          (await runCli(home, ["config", "--job-url", builtCopy])).output,
+          (await runCli(home, ["job", "config", "--job-url", builtCopy]))
+            .output,
         ).toContain("<description>Copié par le CLI ✓</description>");
         const copyBuild = await runCli(home, [
           "build",
@@ -785,6 +792,7 @@ describe.skipIf(!integrationEnabled)(
         );
         const sourceFolder = parseJson<{ data: { url: string } }>(
           await runCli(home, [
+            "job",
             "create",
             `cli-folder-source-${suffix}`,
             "--config",
@@ -793,6 +801,7 @@ describe.skipIf(!integrationEnabled)(
           ]),
         ).data.url;
         await runCli(home, [
+          "job",
           "create",
           "inner",
           "--config",
@@ -803,6 +812,7 @@ describe.skipIf(!integrationEnabled)(
         ]);
         const folderCopy = parseJson<{ data: { url: string; held: string[] } }>(
           await runCli(home, [
+            "job",
             "create",
             `cli-folder-copy-${suffix}`,
             "--copy-from",
@@ -824,6 +834,7 @@ describe.skipIf(!integrationEnabled)(
         const copyName = `cli-copied-${suffix}`;
         const copied = parseJson<{ data: { url: string } }>(
           await runCli(home, [
+            "job",
             "create",
             copyName,
             "--copy-from",
@@ -832,6 +843,7 @@ describe.skipIf(!integrationEnabled)(
           ]),
         );
         const copiedConfig = await runCli(home, [
+          "job",
           "config",
           "--job-url",
           copied.data.url,
@@ -841,6 +853,7 @@ describe.skipIf(!integrationEnabled)(
         const nestedName = `cli-copied-nested-${suffix}`;
         const nested = parseJson<{ data: { url: string } }>(
           await runCli(home, [
+            "job",
             "create",
             nestedName,
             "--copy-from",
@@ -854,10 +867,12 @@ describe.skipIf(!integrationEnabled)(
           `${jenkinsUrl}/job/team/job/${nestedName}/`,
         );
         expect(
-          (await runCli(home, ["config", "--job-url", nested.data.url])).output,
+          (await runCli(home, ["job", "config", "--job-url", nested.data.url]))
+            .output,
         ).toContain("<project>");
 
         const duplicate = await runCliExpectFailure(home, [
+          "job",
           "create",
           jobName,
           "--config",
@@ -999,7 +1014,8 @@ describe.skipIf(!integrationEnabled)(
           data: { source: { buildNumber: number } };
         }>(
           await runCli(home, [
-            "rerun",
+            "build",
+            "--rerun",
             "--job-url",
             exactUrl,
             "--build",
@@ -1091,7 +1107,8 @@ describe.skipIf(!integrationEnabled)(
           await runCliExpectFailure(
             home,
             [
-              "rerun",
+              "build",
+              "--rerun",
               "--job-url",
               exactUrl,
               "--build",
@@ -1111,12 +1128,16 @@ describe.skipIf(!integrationEnabled)(
 
         const slowUrl = `${jenkinsUrl}/job/cli-slow/`;
         await runCli(home, ["build", "--job-url", slowUrl, "--without-params"]);
-        const running = await pollCli(home, ["run", "--json"], (result) => {
-          const payload = parseJson<{
-            data: Array<{ url: string; number: number }>;
-          }>(result);
-          return payload.data.some((build) => build.url.startsWith(slowUrl));
-        });
+        const running = await pollCli(
+          home,
+          ["queue", "--running", "--json"],
+          (result) => {
+            const payload = parseJson<{
+              data: Array<{ url: string; number: number }>;
+            }>(result);
+            return payload.data.some((build) => build.url.startsWith(slowUrl));
+          },
+        );
         const slowBuild = parseJson<{
           data: Array<{ url: string; number: number }>;
         }>(running).data.find((build) => build.url.startsWith(slowUrl))!;
@@ -1601,7 +1622,7 @@ describe.skipIf(!integrationEnabled)(
           for (const command of [
             ["status", "--json"],
             ["history", "--json"],
-            ["changes", "--json"],
+            ["status", "--changes", "--json"],
             ["artifacts", "--json"],
             ["logs", "--no-follow"],
           ]) {
@@ -1633,11 +1654,11 @@ describe.skipIf(!integrationEnabled)(
         const jobUrl = `${jenkinsUrl}/job/cli-smoke/`;
 
         const params = parseJson(
-          await runCli(home, ["params", "--job-url", jobUrl, "--json"]),
+          await runCli(home, ["job", "params", "--job-url", jobUrl, "--json"]),
         );
         expect(params).toMatchObject({
           ok: true,
-          command: "params",
+          command: "job params",
           data: [
             { name: "MESSAGE", type: "string", sensitive: false },
             { name: "NOTES", type: "text", sensitive: false },
@@ -1819,7 +1840,12 @@ describe.skipIf(!integrationEnabled)(
         const beforeNumber = Number(
           (history.data as Array<{ number: number }>)[0]?.number,
         );
-        const rerun = await runCli(home, ["rerun", "--job-url", jobUrl]);
+        const rerun = await runCli(home, [
+          "build",
+          "--rerun",
+          "--job-url",
+          jobUrl,
+        ]);
         expect(rerun.output).toContain("from failed build #");
         const rerunBuildUrl = await waitForNewBuild(home, jobUrl, beforeNumber);
         const waited = await runCliExpectFailure(home, [
@@ -1867,7 +1893,7 @@ describe.skipIf(!integrationEnabled)(
       });
     }, 90_000);
 
-    test("build --watch and status --watch poll at an explicit --interval", async () => {
+    test("build --watch and wait poll at an explicit --interval", async () => {
       await withCliHome(async (home) => {
         const jobUrl = `${jenkinsUrl}/job/cli-watch-interval/`;
         const rejected = await runCliExpectFailure(home, [
@@ -1908,10 +1934,9 @@ describe.skipIf(!integrationEnabled)(
         expect(built.data.result).toBe("SUCCESS");
 
         const watched = await runCli(home, [
-          "status",
+          "wait",
           "--build-url",
           built.data.buildUrl,
-          "--watch",
           "--interval",
           "250ms",
         ]);
@@ -1960,7 +1985,7 @@ describe.skipIf(!integrationEnabled)(
           slowJobUrl,
           "--without-params",
         ]);
-        const running = await pollCli(home, ["run"], (result) =>
+        const running = await pollCli(home, ["queue", "--running"], (result) =>
           result.output.includes("cli-slow #"),
         );
         const buildUrl = running.output.match(
@@ -2005,7 +2030,7 @@ describe.skipIf(!integrationEnabled)(
           slowJobUrl,
           "--without-params",
         ]);
-        const running = await pollCli(home, ["run"], (result) =>
+        const running = await pollCli(home, ["queue", "--running"], (result) =>
           result.output.includes("cli-slow #"),
         );
         const slowBuildUrl = running.output.match(
@@ -2078,8 +2103,10 @@ describe.skipIf(!integrationEnabled)(
           "--param",
           "SLEEP=5",
         ]);
-        const runningPrevious = await pollCli(home, ["run"], (result) =>
-          result.output.includes("cli-queue-wait #"),
+        const runningPrevious = await pollCli(
+          home,
+          ["queue", "--running"],
+          (result) => result.output.includes("cli-queue-wait #"),
         );
         const runningNumber = Number(
           runningPrevious.output.match(/cli-queue-wait #(\d+)/)?.[1],
@@ -2110,8 +2137,10 @@ describe.skipIf(!integrationEnabled)(
           slowJobUrl,
           "--without-params",
         ]);
-        const runningAgain = await pollCli(home, ["run"], (result) =>
-          result.output.includes("cli-slow #"),
+        const runningAgain = await pollCli(
+          home,
+          ["queue", "--running"],
+          (result) => result.output.includes("cli-slow #"),
         );
         const slowAgainUrl = runningAgain.output.match(
           /(http:\/\/[^\s]+\/job\/cli-slow\/\d+\/)/,

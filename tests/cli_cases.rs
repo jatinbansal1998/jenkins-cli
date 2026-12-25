@@ -351,6 +351,7 @@ fn create_refuses_a_copy_source_with_a_malformed_escape() {
         .env("JENKINS_USER", "u")
         .env("JENKINS_API_TOKEN", "t")
         .args([
+            "job",
             "create",
             "copy",
             "--copy-from",
@@ -482,4 +483,52 @@ fn help_rejects_unknown_positionals_with_json_and_full() {
         .code(2)
         .stdout("")
         .stderr("ERROR: Unknown argument: bogus\nHINT: Run with --help to see usage.\n");
+}
+
+#[test]
+fn consolidated_command_validations_fail_fast_with_exit_2() {
+    let home = TempDir::new().unwrap();
+    let creds = [
+        ("JENKINS_URL", "https://jenkins.example"),
+        ("JENKINS_USER", "alice"),
+        ("JENKINS_API_TOKEN", "synthetic-token"),
+    ];
+    let cases: &[(&[&str], &str)] = &[
+        (
+            &["build", "api", "--build", "1", "--non-interactive"],
+            "--build and --build-url require --rerun.",
+        ),
+        (
+            &[
+                "build",
+                "api",
+                "--rerun",
+                "--branch",
+                "main",
+                "--non-interactive",
+            ],
+            "--rerun reuses the source build's recorded parameters",
+        ),
+        (
+            &["status", "api", "--limit", "5", "--non-interactive"],
+            "--limit requires --changes.",
+        ),
+        (&["status", "api", "--watch"], "Unknown argument: watch"),
+        (&["run"], "Unknown argument: run"),
+        (&["rerun", "api"], "Unknown arguments: rerun, api"),
+        (&["params", "api"], "Unknown arguments: params, api"),
+        (&["config", "api"], "Unknown arguments: config, api"),
+        (&["create", "api"], "Unknown arguments: create, api"),
+        (&["changes", "api"], "Unknown arguments: changes, api"),
+    ];
+    for (args, expected) in cases {
+        let mut command = cli(&home);
+        for (k, v) in creds {
+            command.env(k, v);
+        }
+        let output = command.args(*args).output().unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {stderr}");
+        assert!(stderr.contains(expected), "{args:?}: {stderr}");
+    }
 }

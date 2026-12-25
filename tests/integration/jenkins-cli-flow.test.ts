@@ -493,6 +493,7 @@ stage('Test') {
       await withCliHome(async (home) => {
         await runCli(home, ["list", "--json"]);
         await runCli(home, [
+          "job",
           "create",
           created,
           "--config",
@@ -520,7 +521,15 @@ stage('Test') {
     await withCliHome(async (home) => {
       const rerun = parseJson<{
         data: { target: { queueUrl?: string; buildUrl?: string } };
-      }>(await runCli(home, ["rerun", "--build-url", source, "--json"]));
+      }>(
+        await runCli(home, [
+          "build",
+          "--rerun",
+          "--build-url",
+          source,
+          "--json",
+        ]),
+      );
       const target = rerun.data.target.buildUrl
         ? ["--build-url", rerun.data.target.buildUrl]
         : ["--queue-url", rerun.data.target.queueUrl!];

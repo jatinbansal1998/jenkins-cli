@@ -311,7 +311,7 @@ describe.skipIf(!api)("compiled CLI through Toxiproxy and real Jenkins", () => {
         });
         const create = await invokeCli(
           home,
-          ["create", item, "--copy-from", "cli-network", "--json"],
+          ["job", "create", item, "--copy-from", "cli-network", "--json"],
           env,
         );
         expect(create.exitCode, create.output).not.toBe(0);

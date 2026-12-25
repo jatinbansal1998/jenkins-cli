@@ -40,6 +40,15 @@ fn passes(inc: &[String], exc: &[String], pred: impl Fn(&[String]) -> bool) -> b
 const FILTERED_FETCH_LIMIT: u64 = 200;
 
 impl ChangeFilter {
+    pub fn is_empty(&self) -> bool {
+        self.repo.is_empty()
+            && self.exclude_repo.is_empty()
+            && self.author.is_empty()
+            && self.exclude_author.is_empty()
+            && self.message.is_empty()
+            && self.exclude_message.is_empty()
+    }
+
     pub fn fetch_limit(&self, limit: u64) -> u64 {
         if [
             &self.author,

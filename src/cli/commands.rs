@@ -40,15 +40,15 @@ pub enum Command {
     },
     /// List Jenkins jobs
     List(ListArgs),
-    /// Show parameter definitions for a Jenkins job
-    Params(ParamsArgs),
-    /// Print a job or folder's raw config.xml, or replace it with --apply
-    Config(ConfigArgs),
-    /// Create a Jenkins item from a config.xml file or by copying a job
-    Create(CreateArgs),
-    /// Trigger a Jenkins build
+    /// Job definitions: params, config, create
+    #[command(subcommand_required = true)]
+    Job {
+        #[command(subcommand)]
+        command: JobCommand,
+    },
+    /// Trigger or rerun a Jenkins build
     Build(BuildArgs),
-    /// Show last build status for a job
+    /// Show build status (and optionally causes/commits with --changes)
     #[command(after_help = BUILD_METADATA_HELP)]
     Status(StatusArgs),
     /// Show paginated build history for a job
@@ -61,20 +61,14 @@ pub enum Command {
     Logs(LogsArgs),
     /// Inspect published test results for a build
     Tests(TestsArgs),
-    /// Show why a build ran and which commits it contains
-    Changes(ChangesArgs),
     /// List or download build artifacts
     Artifacts(ArtifactsArgs),
-    /// List running builds and open one in the browser
-    Run(JsonArg),
     /// Cancel a queued or running build
     Cancel(CancelArgs),
-    /// Show the Jenkins build queue
+    /// Show the Jenkins build queue or running builds
     Queue(QueueArgs),
     /// Show Jenkins agents and executor usage
     Nodes(NodesArgs),
-    /// Rerun the last failed build for a job
-    Rerun(BuildTargetArgs),
     /// Run a Pipeline build again with an edited Jenkinsfile
     #[command(after_help = REPLAY_HELP)]
     Replay(ReplayArgs),
@@ -108,6 +102,16 @@ pub enum AuthCommand {
     Rename(RenameArgs),
     /// Remove local credentials (one or --all)
     Logout(LogoutArgs),
+}
+
+#[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
+pub enum JobCommand {
+    /// Show parameter definitions for a Jenkins job
+    Params(ParamsArgs),
+    /// Print a job or folder's raw config.xml, or replace it with --apply
+    Config(ConfigArgs),
+    /// Create a Jenkins item from a config.xml file or by copying a job
+    Create(CreateArgs),
 }
 
 #[derive(Subcommand, Debug, Clone, PartialEq)]
@@ -237,6 +241,13 @@ pub struct CreateArgs {
 pub struct BuildArgs {
     #[command(flatten)]
     pub job: JobArgs,
+    /// Rerun the last failed build (or one selected with --build/--build-url) reusing its recorded parameters
+    #[arg(long, action = ArgAction::Set, default_value_t = false)]
+    pub rerun: bool,
+    #[command(flatten)]
+    pub build: BuildArg,
+    #[command(flatten)]
+    pub build_url: BuildUrlArg,
     /// Branch name to build
     #[arg(long)]
     pub branch: Option<String>,
@@ -260,7 +271,7 @@ pub struct BuildArgs {
     pub json: JsonArg,
 }
 
-#[derive(Args, Debug, Clone, PartialEq, Eq)]
+#[derive(Args, Debug, Clone, PartialEq)]
 pub struct StatusArgs {
     #[command(flatten)]
     pub job: JobArgs,
@@ -268,11 +279,17 @@ pub struct StatusArgs {
     pub build: BuildArg,
     #[command(flatten)]
     pub build_url: BuildUrlArg,
-    /// Watch selected build status until completion
+    /// Include build trigger causes and SCM commits
     #[arg(long, action = ArgAction::Set, default_value_t = false)]
-    pub watch: bool,
+    pub changes: bool,
+    /// Show at most N changes (with --changes)
+    #[arg(long, value_parser = yargs_number, default_value = "20")]
+    pub limit: f64,
+    /// Include each change's affected file paths (implies --changes)
+    #[arg(long, action = ArgAction::Set, default_value_t = false)]
+    pub paths: bool,
     #[command(flatten)]
-    pub interval: IntervalArg,
+    pub filter: ChangeFilterArgs,
     #[command(flatten)]
     pub json: JsonArg,
 }
@@ -381,26 +398,6 @@ pub struct TestsArgs {
     pub failed: bool,
 }
 
-#[derive(Args, Debug, Clone, PartialEq)]
-pub struct ChangesArgs {
-    #[command(flatten)]
-    pub job: JobArgs,
-    #[command(flatten)]
-    pub build: BuildArg,
-    #[command(flatten)]
-    pub build_url: BuildUrlArg,
-    #[command(flatten)]
-    pub json: JsonArg,
-    /// Show at most N changes
-    #[arg(long, value_parser = yargs_number, default_value = "20")]
-    pub limit: f64,
-    /// Include each change's affected file paths
-    #[arg(long, action = ArgAction::Set, default_value_t = false)]
-    pub paths: bool,
-    #[command(flatten)]
-    pub filter: ChangeFilterArgs,
-}
-
 #[derive(Args, Debug, Clone, PartialEq, Eq)]
 pub struct ArtifactsArgs {
     #[command(flatten)]
@@ -441,9 +438,12 @@ pub struct CancelArgs {
 
 #[derive(Args, Debug, Clone, PartialEq, Eq)]
 pub struct QueueArgs {
-    /// Filter queued items to a job name
+    /// Filter queued or running builds to a job name
     #[arg(long)]
     pub job: Option<String>,
+    /// List running builds instead of queued items
+    #[arg(long, action = ArgAction::Set, default_value_t = false)]
+    pub running: bool,
     #[command(flatten)]
     pub json: JsonArg,
 }

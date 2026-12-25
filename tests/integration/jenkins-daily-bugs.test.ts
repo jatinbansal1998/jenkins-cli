@@ -54,9 +54,9 @@ async function stopBuild(buildUrl: string): Promise<void> {
 }
 
 describe.skipIf(!jenkinsUrl)("daily-use bug fixes on real Jenkins", () => {
-  // `run` read each job's lastBuild, so of two concurrent builds of one
-  // Pipeline only the newest showed, and none once the newest finished.
-  test("run lists every running build of a job with concurrent builds", async () => {
+  // `queue --running` used to read each job's lastBuild, so of two concurrent
+  // builds of one Pipeline only the newest showed, and none once the newest finished.
+  test("queue --running lists every running build of a job with concurrent builds", async () => {
     const job = uniqueName("daily-concurrent");
     await createItem(
       job,
@@ -70,7 +70,7 @@ describe.skipIf(!jenkinsUrl)("daily-use bug fixes on real Jenkins", () => {
       builds.push(await startedBuild(job, "buildWithParameters"));
       builds.push(await startedBuild(job, "buildWithParameters"));
       await withCliHome(async (home) => {
-        const run = await invokeCli(home, ["run", "--json"]);
+        const run = await invokeCli(home, ["queue", "--running", "--json"]);
         expect(run.exitCode, run.output).toBe(0);
         const urls = (json(run).data as Array<{ url: string }>).map(
           (build) => build.url,

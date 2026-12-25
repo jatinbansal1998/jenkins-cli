@@ -1,4 +1,4 @@
-//! `queue`: the Jenkins build queue.
+//! `queue`: the Jenkins build queue, or running builds with `--running`.
 
 use chrono::Utc;
 
@@ -6,12 +6,13 @@ use super::{cancel, command_args, open_session};
 use crate::cli::args::GlobalArgs;
 use crate::cli::commands::QueueArgs;
 use crate::context::Context;
-use crate::error::CliError;
-use crate::format::json::{JsonQueueItem, json_queue_item, queue_state};
+use crate::error::{CliError, ErrorCode};
+use crate::format::json::{JsonQueueItem, json_queue_item, json_running_build, queue_state};
 use crate::format::{format_table, plural_s, table_header, truncate_cell};
-use crate::jenkins::models::QueueItemSummary;
+use crate::jenkins::models::{QueueItemSummary, RunningBuild};
 use crate::jenkins::urls::job_url_to_full_name;
-use crate::output::{emit_json_success, print_line, print_ok};
+use crate::output::{emit_json_success, print_hint, print_line, print_ok};
+use crate::process::open_in_browser;
 use crate::prompts::{self, PromptOption};
 use crate::session::{OutputMode, Session};
 
@@ -28,6 +29,9 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &QueueArgs) -> Result
         .map(str::trim)
         .unwrap_or_default()
         .to_string();
+    if args.running {
+        return run_running(&session, &filter).await;
+    }
     if session.interactive() {
         return run_menu(ctx, &session, &filter).await;
     }
@@ -39,6 +43,78 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &QueueArgs) -> Result
     }
     render_queue(&items, &filter);
     Ok(())
+}
+
+async fn run_running(session: &Session, filter: &str) -> Result<(), CliError> {
+    let needle = filter.to_lowercase();
+    let builds: Vec<RunningBuild> = session
+        .client
+        .list_running_builds()
+        .await?
+        .into_iter()
+        .filter(|build| {
+            let name = build
+                .full_job_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+                .unwrap_or(&build.job_name);
+            needle.is_empty() || name.to_lowercase().contains(&needle)
+        })
+        .collect();
+    if session.mode == OutputMode::Json {
+        let data: Vec<_> = builds.iter().map(json_running_build).collect();
+        emit_json_success("queue", &data);
+        return Ok(());
+    }
+    if builds.is_empty() {
+        if filter.is_empty() {
+            print_ok("no running builds");
+        } else {
+            print_ok(&format!("No running builds match \"{filter}\"."));
+        }
+        return Ok(());
+    }
+    if !session.interactive() {
+        for build in &builds {
+            print_line(&format!(
+                "{}: {}",
+                running_build_label(build),
+                build.build_url
+            ));
+        }
+        return Ok(());
+    }
+    let options: Vec<PromptOption> = builds
+        .iter()
+        .map(|build| PromptOption::new(&build.build_url, running_build_label(build)))
+        .collect();
+    let Some(selection) = prompts::select("Select a running build", &options, None)? else {
+        return Ok(());
+    };
+    let Some(selected) = builds.iter().find(|build| build.build_url == selection) else {
+        return Err(CliError::new(
+            ErrorCode::BuildNotFound,
+            "Selected running build is no longer available.",
+            vec![],
+        ));
+    };
+    if !open_in_browser(&selected.build_url) {
+        print_line(&selected.build_url);
+        print_hint("Could not open the browser. Open the build URL manually.");
+    }
+    Ok(())
+}
+
+/// `folder/job #12`, as the pickers show a running build.
+pub fn running_build_label(build: &RunningBuild) -> String {
+    let name = build
+        .full_job_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or(&build.job_name);
+    format!("{name} #{}", build.build_number)
 }
 
 /// Show the queue, act on a picked item, show it again; ends on an empty

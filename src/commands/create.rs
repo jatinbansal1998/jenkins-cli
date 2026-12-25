@@ -29,11 +29,11 @@ struct CreatedItem {
 }
 
 pub async fn run(ctx: &Context, global: &GlobalArgs, args: &CreateArgs) -> Result<(), CliError> {
-    let session = open_session(ctx, global, "create")?;
+    let session = open_session(ctx, global, "job create")?;
     let created = perform_create(&session, args, !session.interactive()).await?;
     invalidate_job_cache(&session.cache_dir, &session.env.jenkins_url);
     if session.mode == OutputMode::Json {
-        emit_json_success("create", &created);
+        emit_json_success("job create", &created);
     } else {
         print_ok(&format!("Created \"{}\" at {}", created.name, created.url));
     }
@@ -49,7 +49,7 @@ async fn perform_create(
     if name.is_empty() {
         return Err(CliError::usage(
             "Missing required <name>.",
-            vec!["Run `jenkins-cli create <name> --config <file>` or `jenkins-cli create <name> --copy-from <job>`.".to_string()],
+            vec!["Run `jenkins-cli job create <name> --config <file>` or `jenkins-cli job create <name> --copy-from <job>`.".to_string()],
         ));
     }
     if name.contains('/') {
