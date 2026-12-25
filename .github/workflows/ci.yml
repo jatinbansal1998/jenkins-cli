@@ -204,11 +204,13 @@ jobs:
           NO_COLOR: "1"
         run: bun run test:harness
 
-  # Build the host CLI once per OS for the Jenkins integration jobs. Integration
-  # tests only need a working binary, not fat-LTO / single-CGU release optimization;
-  # release-build.yml keeps Cargo.toml's fat LTO for published binaries.
-  build-cli:
-    name: Build CLI (${{ matrix.os }})
+  # One call per OS, so a missing runner on one never holds up the others.
+  # Each shard starts its own controller; see INTEGRATION_SHARDS in
+  # scripts/test-jenkins-integration.ts. Mutation canaries run in their own
+  # job. Windows runs only tests/integration/jenkins-windows.test.ts
+  # (WINDOWS_TESTS there), so it has no shards.
+  jenkins:
+    name: Jenkins (${{ matrix.os }})
     needs: changes
     if: needs.changes.outputs.code == 'true'
     strategy:
@@ -217,180 +219,18 @@ jobs:
         include:
           - os: ubuntu-latest
             target: linux-x64
+            suites: '["shard-1", "shard-2", "shard-3", "shard-4", "mutation"]'
           - os: macos-latest
             target: darwin-arm64
+            suites: '["shard-1", "shard-2", "shard-3", "shard-4"]'
           - os: windows-latest
             target: windows-x64
-    runs-on: ${{ matrix.os == 'macos-latest' && github.event_name == 'pull_request' && vars.MACOS_RUNNER || matrix.os }}
-    timeout-minutes: 25
-    env:
-      CARGO_PROFILE_RELEASE_LTO: "off"
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Install the Rust toolchain rust-toolchain.toml pins
-        run: rustup toolchain install --no-self-update
-
-      - uses: Swatinem/rust-cache@v2
-
-      - name: Build and validate the release binary's version
-        shell: bash
-        env:
-          EXPECTED_TARGET: ${{ matrix.target }}
-        run: |
-          set -euo pipefail
-          cargo build --release --locked
-          expected_version="$(cargo metadata --format-version 1 --no-deps | jq -r '.packages[0].version')"
-          binary=target/release/jenkins-cli
-          [ -f "$binary.exe" ] && binary="$binary.exe"
-          installed="$("$binary" --version)"
-          echo "$installed"
-          [ "$installed" = "$expected_version ($EXPECTED_TARGET)" ]
-          "$binary" --help > /dev/null
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: jenkins-cli-${{ matrix.os }}
-          path: target/release/jenkins-cli${{ runner.os == 'Windows' && '.exe' || '' }}
-          if-no-files-found: error
-          # Only this run's integration jobs read it.
-          retention-days: 1
-
-  jenkins-integration:
-    name: Jenkins integration (${{ matrix.os }}${{ matrix.label && format(' {0}', matrix.label) || '' }})
-    needs: [changes, build-cli]
-    if: needs.changes.outputs.code == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        # Each shard starts its own controller; see INTEGRATION_SHARDS in
-        # scripts/test-jenkins-integration.ts. Mutation canaries run in their
-        # own parallel job instead of chaining behind shard 2. Windows runs
-        # only tests/integration/jenkins-windows.test.ts (WINDOWS_TESTS there).
-        include:
-          - os: ubuntu-latest
-            label: shard 1
-            slug: shard-1
-            shard: 1
-            test-script: test:integration:jenkins
-            extra-args: ""
-          - os: ubuntu-latest
-            label: shard 2
-            slug: shard-2
-            shard: 2
-            test-script: test:integration:jenkins
-            extra-args: ""
-          - os: ubuntu-latest
-            label: shard 3
-            slug: shard-3
-            shard: 3
-            test-script: test:integration:jenkins
-            extra-args: ""
-          - os: ubuntu-latest
-            label: shard 4
-            slug: shard-4
-            shard: 4
-            test-script: test:integration:jenkins
-            extra-args: ""
-          - os: ubuntu-latest
-            label: mutation
-            slug: mutation
-            test-script: test:mutation:jenkins
-            extra-args: "--mutation-only"
-          - os: macos-latest
-            label: shard 1
-            slug: shard-1
-            shard: 1
-            test-script: test:integration:jenkins
-            extra-args: ""
-          - os: macos-latest
-            label: shard 2
-            slug: shard-2
-            shard: 2
-            test-script: test:integration:jenkins
-            extra-args: ""
-          - os: macos-latest
-            label: shard 3
-            slug: shard-3
-            shard: 3
-            test-script: test:integration:jenkins
-            extra-args: ""
-          - os: macos-latest
-            label: shard 4
-            slug: shard-4
-            shard: 4
-            test-script: test:integration:jenkins
-            extra-args: ""
-          - os: windows-latest
-            test-script: test:integration:jenkins
-            extra-args: ""
-    runs-on: ${{ matrix.os == 'macos-latest' && github.event_name == 'pull_request' && vars.MACOS_RUNNER || matrix.os }}
-    # The mutation leg rebuilds the CLI once per canary.
-    timeout-minutes: ${{ matrix.test-script == 'test:mutation:jenkins' && 45 || 30 }}
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: ./.github/actions/setup-harness
-
-      # Only the mutation canaries compile; every other leg tests the
-      # downloaded binary.
-      - name: Install the Rust toolchain rust-toolchain.toml pins
-        if: matrix.test-script == 'test:mutation:jenkins'
-        run: rustup toolchain install --no-self-update
-
-      - uses: Swatinem/rust-cache@v2
-        if: matrix.test-script == 'test:mutation:jenkins'
-
-      - uses: actions/download-artifact@v8
-        with:
-          name: jenkins-cli-${{ matrix.os }}
-          path: ${{ runner.temp }}/jenkins-cli
-
-      - name: Use the downloaded CLI
-        shell: bash
-        run: |
-          set -euo pipefail
-          cli="$RUNNER_TEMP/jenkins-cli/jenkins-cli"
-          [ -f "$cli.exe" ] && cli="$cli.exe"
-          # Artifacts do not keep the exec bit.
-          chmod +x "$cli"
-          echo "JENKINS_INTEGRATION_CLI_PATH=$cli" >> "$GITHUB_ENV"
-
-      - name: Set up Java for native Jenkins
-        if: runner.os == 'macOS' || runner.os == 'Windows'
-        uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: "21"
-
-      # Caches native Jenkins WAR/plugins on macOS/Windows and Toxiproxy on Linux/macOS.
-      - name: Cache Jenkins integration tools
-        uses: actions/cache@v5
-        with:
-          path: ${{ runner.temp }}/jenkins-cli-integration-tools
-          key: jenkins-tools-${{ runner.os }}-${{ runner.arch }}-2.568.1-2.15.0-2.12.0-${{ hashFiles('tests/integration/jenkins/plugins.txt') }}
-
-      - uses: ./.github/actions/setup-keychain
-
-      # On Linux the package script starts the keyring session itself.
-      # Windows has no shards: it runs only its own suite.
-      - name: Run Jenkins integration tests
-        shell: bash
-        env:
-          REQUIRE_KEYCHAIN_INTEGRATION: "1"
-          JENKINS_INTEGRATION_TOOL_CACHE: ${{ runner.temp }}/jenkins-cli-integration-tools
-        run: bun run "${{ matrix.test-script }}" ${{ matrix.shard && format('--shard {0}', matrix.shard) || '' }} ${{ matrix.extra-args }}
-
-      - name: Upload Jenkins fault and connection reports
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: jenkins-reports-${{ matrix.os }}${{ matrix.slug && format('-{0}', matrix.slug) || '' }}
-          path: test-artifacts
-          if-no-files-found: ignore
+            suites: '["all"]'
+    uses: ./.github/workflows/jenkins.yml
+    with:
+      os: ${{ matrix.os }}
+      target: ${{ matrix.target }}
+      suites: ${{ matrix.suites }}
 
   # Cross-compiling all seven release targets costs many runner-minutes, so
   # pull requests skip it and main builds them after merge. That also saves
