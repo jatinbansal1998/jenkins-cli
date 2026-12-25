@@ -48,6 +48,39 @@ pub(crate) fn origin(url: &url::Url) -> String {
     url.origin().ascii_serialization()
 }
 
+/// Rebases a Jenkins-advertised job, build, or queue URL onto the user's
+/// selected `base_url` when Jenkins' configured root URL uses another host,
+/// port, or context prefix (e.g. reverse proxy, SSH tunnel, Docker port map).
+pub fn rebase_controller_url(base_url: &str, raw_url: &str) -> String {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let Ok(base) = url::Url::parse(&canonical_job_url(base_url)) else {
+        return trimmed.to_string();
+    };
+    let Ok(parsed) = base.join(trimmed) else {
+        return trimmed.to_string();
+    };
+    if origin(&parsed) == origin(&base) && parsed.path().starts_with(base.path()) {
+        return parsed.into();
+    }
+    let path = parsed.path();
+    let rel = path
+        .find("/job/")
+        .or_else(|| path.find("/queue/"))
+        .and_then(|idx| path.get(idx + 1..));
+    let Some(rel) = rel else {
+        return parsed.into();
+    };
+    let mut rebased = format!("{}{}", base.as_str(), rel);
+    if let Some(query) = parsed.query() {
+        rebased.push('?');
+        rebased.push_str(query);
+    }
+    rebased
+}
+
 /// JS `encodeURIComponent`: leaves `A-Za-z0-9-_.!~*'()` unencoded.
 pub fn encode_uri_component(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
@@ -116,6 +149,39 @@ mod tests {
             Some("https://ci:8443/job/a")
         );
         assert_eq!(job_url_from_build_url(Some("https://ci/12")), None);
+    }
+
+    #[test]
+    fn rebase_controller_url_rewrites_advertised_root_onto_selected_base() {
+        assert_eq!(
+            rebase_controller_url(
+                "http://127.0.0.1:50015/jenkins",
+                "http://127.0.0.1:8080/jenkins/job/team/job/feature%252Finfer/42/",
+            ),
+            "http://127.0.0.1:50015/jenkins/job/team/job/feature%252Finfer/42/"
+        );
+        assert_eq!(
+            rebase_controller_url("https://proxy.example/ci", "http://internal:8080/job/api/",),
+            "https://proxy.example/ci/job/api/"
+        );
+        assert_eq!(
+            rebase_controller_url(
+                "http://127.0.0.1:50015/jenkins",
+                "https://other.example/other/queue/item/9/",
+            ),
+            "http://127.0.0.1:50015/jenkins/queue/item/9/"
+        );
+        assert_eq!(
+            rebase_controller_url(
+                "https://ci.example/jenkins",
+                "https://ci.example/jenkins/job/api/",
+            ),
+            "https://ci.example/jenkins/job/api/"
+        );
+        assert_eq!(
+            rebase_controller_url("https://ci.example/jenkins", "/other/path"),
+            "https://ci.example/other/path"
+        );
     }
 
     #[test]

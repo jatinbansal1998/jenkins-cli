@@ -1080,3 +1080,208 @@ async fn cancel_force_escalates_stop_to_term_then_kill_through_the_cli() {
     assert_eq!(doc["data"]["buildNumber"], 9);
     assert_eq!(doc["data"]["method"], "kill");
 }
+
+#[tokio::test]
+async fn list_nodes_fallback_totals_ignore_offline_and_flyweight_executors() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/computer/api/json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "computer": [
+                {
+                    "displayName": "Built-In Node",
+                    "offline": false,
+                    "temporarilyOffline": false,
+                    "numExecutors": 1,
+                    "executors": [{ "idle": false, "currentExecutable": null }],
+                    "oneOffExecutors": [{ "idle": false, "currentExecutable": { "url": "http://ci/job/p/1/" } }]
+                },
+                {
+                    "displayName": "offline-agent",
+                    "offline": true,
+                    "temporarilyOffline": false,
+                    "numExecutors": 4,
+                    "executors": []
+                },
+                {
+                    "displayName": "draining-agent",
+                    "offline": false,
+                    "temporarilyOffline": true,
+                    "numExecutors": 2,
+                    "executors": [{ "idle": false, "currentExecutable": { "url": "http://ci/job/a/1/" } }]
+                }
+            ]
+        })))
+        .mount(&server)
+        .await;
+
+    let summary = client(&server.uri(), "alice").list_nodes().await.unwrap();
+    assert_eq!(summary.total_nodes, 3);
+    assert_eq!(summary.offline_nodes, 2);
+    assert_eq!(summary.busy_executors, 1.0);
+    assert_eq!(summary.total_executors, 1.0);
+    assert_eq!(summary.nodes[0].busy_executors, 1.0);
+    assert_eq!(summary.nodes[0].total_executors, 1.0);
+}
+
+#[tokio::test]
+async fn cancel_queue_item_returns_false_for_started_or_cancelled_left_items() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/queue/item/41/api/json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": 41,
+            "cancelled": false,
+            "executable": { "number": 9 }
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/queue/item/42/api/json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": 42,
+            "cancelled": true
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/queue/cancelItem"))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(0)
+        .mount(&server)
+        .await;
+
+    let c = client(&server.uri(), "alice");
+    assert!(
+        !c.cancel_queue_item(&format!("{}/queue/item/41/", server.uri()))
+            .await
+            .unwrap()
+    );
+    assert!(
+        !c.cancel_queue_item(&format!("{}/queue/item/42/", server.uri()))
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn write_endpoints_reject_sso_redirects_and_allow_job_named_login() {
+    let server = MockServer::start().await;
+    let c = client(&server.uri(), "alice");
+
+    // 1. trigger_build rejects 302 SSO redirect
+    Mock::given(method("POST"))
+        .and(path("/job/sso-build/build"))
+        .respond_with(
+            ResponseTemplate::new(302)
+                .insert_header("location", "https://idp.example/oauth2/authorize"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let err = c
+        .trigger_build(
+            &format!("{}/job/sso-build/", server.uri()),
+            &indexmap::IndexMap::new(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::JenkinsLoginRedirect);
+
+    // 2. stop_build rejects 200 HTML login page
+    Mock::given(method("POST"))
+        .and(path("/job/sso-build/3/stop"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/html")
+                .set_body_string("<html><body>Login</body></html>"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let err = c
+        .stop_build(&format!("{}/job/sso-build/3/", server.uri()))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::JenkinsLoginRedirect);
+
+    // 3. A job literally named `login` redirecting back to itself is accepted.
+    Mock::given(method("POST"))
+        .and(path("/job/login/7/stop"))
+        .respond_with(
+            ResponseTemplate::new(302)
+                .insert_header("location", format!("{}/job/login/7/", server.uri())),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    c.stop_build(&format!("{}/job/login/7/", server.uri()))
+        .await
+        .unwrap();
+
+    // 4. trigger_build accepts Jenkins' same-origin 302 forwardToPreviousPage redirect.
+    Mock::given(method("POST"))
+        .and(path("/job/login/build"))
+        .respond_with(
+            ResponseTemplate::new(302)
+                .insert_header("location", format!("{}/job/login/", server.uri())),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let triggered = c
+        .trigger_build(
+            &format!("{}/job/login/", server.uri()),
+            &indexmap::IndexMap::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(triggered.queue_url, None);
+
+    // 5. create_item rejects a 200 HTML SSO login page.
+    Mock::given(method("POST"))
+        .and(path("/createItem"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/html")
+                .set_body_string("<!doctype html><html><body>SSO</body></html>"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let create_err = c
+        .create_item(
+            "new-job",
+            None,
+            jenkins_cli::jenkins::client::CreateItemSource::ConfigXml("<project/>".to_string()),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(create_err.code, ErrorCode::JenkinsLoginRedirect);
+
+    // 6. download_artifact allows cross-origin 302 redirects (e.g. S3/GCS Artifact Manager).
+    let storage = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/signed/build.txt"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("cloud-artifact"))
+        .expect(1)
+        .mount(&storage)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/job/app/1/artifact/build.txt"))
+        .respond_with(
+            ResponseTemplate::new(302)
+                .insert_header("location", format!("{}/signed/build.txt", storage.uri())),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let tmp = tempfile::tempdir().unwrap();
+    let out = tmp.path().join("build.txt");
+    let bytes = c
+        .download_artifact(&format!("{}/job/app/1/", server.uri()), "build.txt", &out)
+        .await
+        .unwrap();
+    assert_eq!(bytes, 14);
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), "cloud-artifact");
+}

@@ -167,13 +167,32 @@ fn filter_artifacts(
     let mut selected = Vec::new();
     let mut unknown = Vec::new();
     for value in requested {
-        match artifacts
-            .iter()
-            .find(|e| &e.relative_path == value || &e.file_name == value)
-        {
-            Some(entry) if !selected.contains(entry) => selected.push(entry.clone()),
-            Some(_) => {}
-            None => unknown.push(value.clone()),
+        if let Some(exact) = artifacts.iter().find(|e| &e.relative_path == value) {
+            if !selected.contains(exact) {
+                selected.push(exact.clone());
+            }
+            continue;
+        }
+        let by_name: Vec<&ArtifactEntry> =
+            artifacts.iter().filter(|e| &e.file_name == value).collect();
+        match by_name.as_slice() {
+            [only] => {
+                if !selected.contains(*only) {
+                    selected.push((*only).clone());
+                }
+            }
+            [] => unknown.push(value.clone()),
+            many => {
+                let paths = many
+                    .iter()
+                    .map(|e| e.relative_path.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Err(CliError::usage(
+                    format!("Ambiguous artifact name \"{value}\": matches multiple paths."),
+                    vec![format!("Pass the full relative path instead: {paths}.")],
+                ));
+            }
         }
     }
     if !unknown.is_empty() {
@@ -409,5 +428,17 @@ mod tests {
         assert_eq!(picked, vec![entry("dist/app.jar")]);
         let error = filter_artifacts(&artifacts, &["a".to_string(), "b".to_string()]).unwrap_err();
         assert_eq!(error.message, "Requested artifacts not found: a, b.");
+
+        // Exact relativePath beats an earlier nested entry with the same fileName.
+        let shadowed = vec![entry("linux/app.tar.gz"), entry("app.tar.gz")];
+        let exact = filter_artifacts(&shadowed, &["app.tar.gz".to_string()]).unwrap();
+        assert_eq!(exact, vec![entry("app.tar.gz")]);
+
+        // Ambiguous fileName without an exact relativePath fails clearly.
+        let dup = vec![entry("linux/app.tar.gz"), entry("mac/app.tar.gz")];
+        let ambig = filter_artifacts(&dup, &["app.tar.gz".to_string()]).unwrap_err();
+        assert_eq!(ambig.code, ErrorCode::InvalidUsage);
+        assert!(ambig.hints[0].contains("linux/app.tar.gz"));
+        assert!(ambig.hints[0].contains("mac/app.tar.gz"));
     }
 }

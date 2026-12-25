@@ -32,11 +32,7 @@ pub fn parse_limit(value: f64) -> Result<u64, CliError> {
     Ok(value as u64)
 }
 
-pub fn render_changes(
-    report: &BuildChangesReport,
-    selected: &SelectedChanges,
-    limit: u64,
-) -> String {
+pub fn render_changes(report: &BuildChangesReport, selected: &SelectedChanges) -> String {
     let build = report
         .build_number
         .filter(|&n| n != 0)
@@ -85,9 +81,15 @@ pub fn render_changes(
     if selected.truncated {
         lines.push(String::new());
         lines.push(if selected.returned == 0 {
-            format!("More changes exist than the {limit} searched. Raise --limit to search more.")
+            format!(
+                "More changes exist than the {} searched. Raise --limit to search more.",
+                selected.searched
+            )
         } else {
-            format!("More changes exist; showing the first {limit}. Raise --limit to see more.")
+            format!(
+                "More changes exist; showing the first {}. Raise --limit to see more.",
+                selected.returned
+            )
         });
     }
     format!("{}\n", lines.join("\n"))
@@ -186,4 +188,41 @@ fn change_row(change: &BuildChange) -> Vec<String> {
             subject
         },
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::jenkins::changes::SelectedChanges;
+
+    #[test]
+    fn render_changes_truncation_reports_searched_and_returned_counts() {
+        let report = BuildChangesReport {
+            build_number: Some(7),
+            build_url: "https://ci/job/app/7/".to_string(),
+            causes: vec![],
+            change_sets: vec![],
+        };
+        let zero = render_changes(
+            &report,
+            &SelectedChanges {
+                change_sets: vec![],
+                returned: 0,
+                searched: 200,
+                truncated: true,
+            },
+        );
+        assert!(zero.contains("than the 200 searched"), "{zero}");
+
+        let partial = render_changes(
+            &report,
+            &SelectedChanges {
+                change_sets: vec![],
+                returned: 5,
+                searched: 200,
+                truncated: true,
+            },
+        );
+        assert!(partial.contains("showing the first 5."), "{partial}");
+    }
 }

@@ -64,9 +64,13 @@ pub async fn run(
             }
             Ok(())
         }
-        AuthCommand::Logout(args) => {
-            logout(&store, global.profile.as_deref(), args.all, non_interactive)
-        }
+        AuthCommand::Logout(args) => logout(
+            ctx,
+            &store,
+            global.profile.as_deref(),
+            args.all,
+            non_interactive,
+        ),
     }
 }
 
@@ -376,6 +380,7 @@ fn current(ctx: &Context, global: &GlobalArgs) -> Result<(), CliError> {
 // --- logout -------------------------------------------------------------------
 
 fn logout(
+    ctx: &Context,
     store: &ProfileStore,
     profile: Option<&str>,
     all: bool,
@@ -394,6 +399,7 @@ fn logout(
             return Ok(());
         }
         confirm_or_abort(
+            ctx,
             non_interactive,
             &format!(
                 "Log out all {} profile(s)? This deletes every stored credential.",
@@ -436,6 +442,7 @@ fn logout(
         })?,
     };
     confirm_or_abort(
+        ctx,
         non_interactive,
         &format!("Log out profile \"{target}\"? This deletes its stored credentials."),
     )?;
@@ -448,8 +455,17 @@ fn logout(
     Ok(())
 }
 
-fn confirm_or_abort(non_interactive: bool, message: &str) -> Result<(), CliError> {
-    if non_interactive || prompts::confirm(message, false)? == Some(true) {
+fn confirm_or_abort(ctx: &Context, non_interactive: bool, message: &str) -> Result<(), CliError> {
+    if non_interactive {
+        return Ok(());
+    }
+    if !ctx.stdin_is_tty || !ctx.stdout_is_tty {
+        return Err(CliError::usage(
+            "Interactive confirmation requires a TTY.",
+            "Pass --non-interactive to confirm logout without prompting.",
+        ));
+    }
+    if prompts::confirm(message, false)? == Some(true) {
         Ok(())
     } else {
         Err(operation_cancelled())
@@ -465,7 +481,8 @@ fn login(ctx: &Context, args: &LoginArgs, non_interactive: bool) -> Result<(), C
             "Use --token-stdin to read the token from standard input without exposing it in process arguments.",
         ));
     }
-    let non_interactive = non_interactive || args.token_stdin;
+    let non_interactive =
+        non_interactive || args.token_stdin || !ctx.stdin_is_tty || !ctx.stdout_is_tty;
     let config_file = ctx.paths.config_file();
     let existing_config = read_config(&config_file)?.map(|loaded| loaded.config);
     let profile_name = match normalize_optional_string(args.profile.as_deref()) {

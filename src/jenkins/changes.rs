@@ -87,6 +87,7 @@ impl ChangeFilter {
 pub struct SelectedChanges {
     pub change_sets: Vec<BuildChangeSet>,
     pub returned: u64,
+    pub searched: u64,
     pub truncated: bool,
 }
 
@@ -126,6 +127,7 @@ pub fn select_changes(
     SelectedChanges {
         change_sets,
         returned,
+        searched: fetched,
         truncated,
     }
 }

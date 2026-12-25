@@ -1637,6 +1637,26 @@ describe.skipIf(!integrationEnabled)(
               expect(result.output).toContain(jobUrl);
             }
           }
+          // Job discovery (`list`) and positional commands must also rebase
+          // advertised URLs back onto `selectedRoot`, never contacting `foreign`.
+          const listed = await invokeCli(
+            home,
+            ["list", "--refresh", "--json"],
+            env,
+          );
+          expect(listed.exitCode, listed.output).toBe(0);
+          expect(listed.output).toContain(selectedRoot);
+          expect(listed.output).not.toContain(advertisedRoot);
+
+          const positionalBuilt = await invokeCli(
+            home,
+            ["build", "cli-no-params", "--without-params", "--watch", "--json"],
+            env,
+          );
+          expect(positionalBuilt.exitCode, positionalBuilt.output).toBe(0);
+          expect(positionalBuilt.output).toContain(selectedRoot);
+          expect(positionalBuilt.output).not.toContain(advertisedRoot);
+
           expect(foreignRequests).toBe(0);
           console.log(
             "Controller URL trust: build, status, history, changes, artifacts, logs passed; foreign requests=0",

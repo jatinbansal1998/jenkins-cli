@@ -4595,6 +4595,133 @@ describe.skipIf(!integrationEnabled)(
         ).toBe("NO_BUILDS");
       });
     }, 180_000);
+
+    test("nodes reports only regular executor occupancy (excluding flyweight Pipeline oneOffExecutors)", async () => {
+      await withCliHome(async (home) => {
+        let startedInput = false;
+        let startedHeavy = false;
+        try {
+          // 1. Paused Pipeline holds a flyweight oneOffExecutor but 0 heavy executors.
+          await runCli(home, [
+            "build",
+            "--job",
+            "cli-pipeline-input",
+            "--json",
+          ]);
+          startedInput = true;
+          const paused = await invokeCli(home, [
+            "wait",
+            "--job",
+            "cli-pipeline-input",
+            "--stop-on-input",
+            "--timeout",
+            "30s",
+            "--json",
+          ]);
+          expect(paused.exitCode, paused.output).toBe(10);
+
+          type NodesJson = {
+            data: {
+              nodes: Array<{
+                name: string;
+                executors: { busy: number; total: number };
+              }>;
+              summary: { busyExecutors: number; totalExecutors: number };
+            };
+          };
+          const duringFlyweight = parseJson<NodesJson>(
+            await runCli(home, ["nodes", "--json"]),
+          );
+          const builtInFlyweight = duringFlyweight.data.nodes.find((n) =>
+            n.name.toLowerCase().includes("built-in"),
+          );
+          expect(builtInFlyweight?.executors).toEqual({ busy: 0, total: 1 });
+          expect(duringFlyweight.data.summary.busyExecutors).toBe(0);
+          expect(duringFlyweight.data.summary.totalExecutors).toBe(1);
+
+          await runCli(home, [
+            "cancel",
+            "--job",
+            "cli-pipeline-input",
+            "--all",
+            "--json",
+          ]);
+          await invokeCli(home, [
+            "wait",
+            "--job",
+            "cli-pipeline-input",
+            "--timeout",
+            "30s",
+            "--json",
+          ]);
+          startedInput = false;
+
+          // 2. Freestyle build holds the 1 heavy executor; row and summary agree (1/1).
+          await runCli(home, [
+            "build",
+            "--job",
+            "cli-queue-wait",
+            "--param",
+            "SLEEP=20",
+            "--json",
+          ]);
+          startedHeavy = true;
+          let busyNode = 0;
+          for (let i = 0; i < 40; i++) {
+            const snap = parseJson<NodesJson>(
+              await runCli(home, ["nodes", "--json"]),
+            );
+            const builtIn = snap.data.nodes.find((n) =>
+              n.name.toLowerCase().includes("built-in"),
+            );
+            if (builtIn?.executors.busy === 1) {
+              busyNode = 1;
+              expect(builtIn.executors).toEqual({ busy: 1, total: 1 });
+              expect(snap.data.summary.busyExecutors).toBe(1);
+              expect(snap.data.summary.totalExecutors).toBe(1);
+              break;
+            }
+            await Bun.sleep(250);
+          }
+          expect(busyNode).toBe(1);
+        } finally {
+          if (startedInput) {
+            await invokeCli(home, [
+              "cancel",
+              "--job",
+              "cli-pipeline-input",
+              "--all",
+              "--json",
+            ]);
+            await invokeCli(home, [
+              "wait",
+              "--job",
+              "cli-pipeline-input",
+              "--timeout",
+              "30s",
+              "--json",
+            ]);
+          }
+          if (startedHeavy) {
+            await invokeCli(home, [
+              "cancel",
+              "--job",
+              "cli-queue-wait",
+              "--all",
+              "--json",
+            ]);
+            await invokeCli(home, [
+              "wait",
+              "--job",
+              "cli-queue-wait",
+              "--timeout",
+              "30s",
+              "--json",
+            ]);
+          }
+        }
+      });
+    }, 120_000);
   },
 );
 

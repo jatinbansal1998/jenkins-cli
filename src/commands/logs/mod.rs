@@ -1158,12 +1158,35 @@ async fn read_since_snapshot(
     cancel: &CancelSignal,
 ) -> Result<Snapshot, CliError> {
     let (log, now, timestamps) = if building {
-        let log =
+        let mut log =
             read_snapshot(client, &LogSource::Build(build_url.to_string()), cancel, 0).await?;
         if log.cancelled {
             return Ok(log);
         }
+        let trailing = trailing_incomplete_bytes(&log.text);
+        log.offset = log.offset.saturating_sub(trailing);
         let complete_lines = count_complete_lines(&split_log_slices(&log.text)) as i64;
+        if complete_lines == 0 {
+            let probe = client
+                .get_console_timestamps(build_url, None, true, false)
+                .await?;
+            let Some(controller_time) = parse_timestamp_response(probe.as_deref()) else {
+                return Err(timestamp_capability_error(
+                    "Jenkins timestamp metadata is unavailable for this build.",
+                ));
+            };
+            let reference = if is_since_duration(since) {
+                controller_time
+            } else {
+                Utc::now().timestamp_millis()
+            };
+            let _ = parse_since_cutoff(since, reference)?;
+            return Ok(Snapshot {
+                text: String::new(),
+                skipped_bytes: 0,
+                ..log
+            });
+        }
         let (now, timestamps) = tokio::try_join!(
             controller_now(client, build_url, since),
             client.get_console_timestamps(build_url, Some(complete_lines), false, true),
@@ -1208,6 +1231,13 @@ async fn read_since_snapshot(
         skipped_bytes: filtered.skipped_bytes,
         ..log
     })
+}
+
+fn trailing_incomplete_bytes(text: &str) -> u64 {
+    match text.rfind(['\n', '\r']) {
+        Some(pos) => (text.len() - pos - 1) as u64,
+        None => text.len() as u64,
+    }
 }
 
 async fn read_snapshot(
@@ -2105,5 +2135,13 @@ mod tests {
         );
         assert_eq!(crlf.emitted_lines, 2);
         assert!(crlf.truncated);
+    }
+
+    #[test]
+    fn trailing_incomplete_bytes_measures_partial_final_line() {
+        assert_eq!(trailing_incomplete_bytes("step1\nstarting "), 9);
+        assert_eq!(trailing_incomplete_bytes("step1\n"), 0);
+        assert_eq!(trailing_incomplete_bytes("only partial"), 12);
+        assert_eq!(trailing_incomplete_bytes(""), 0);
     }
 }

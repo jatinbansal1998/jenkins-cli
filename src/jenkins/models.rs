@@ -256,6 +256,7 @@ api_struct! {
 
 api_struct! {
     pub(crate) struct ApiComputerExecutor {
+        idle: bool,
         current_executable: ApiBuild,
     }
 }
