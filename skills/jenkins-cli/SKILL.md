@@ -22,8 +22,8 @@ or `brew install jatinbansal1998/tap/jenkins-cli`.
   put a token on the command line.
 - Use the exact job name from `list --search <text> --json` or a `--job-url`.
   `JOB_AMBIGUOUS` lists the candidates in `error.details.candidates`.
-- Writes (`build`, `cancel`, `rerun`, `replay`, `input approve`, `config --apply`,
-  `create`) change the controller. Do them only when the user asked. If a
+- Writes (`build`, `cancel`, `replay`, `input approve`, `job config --apply`,
+  `job create`) change the controller. Do them only when the user asked. If a
   build trigger fails with a timeout, check `status` before triggering again:
   the build may already be queued.
 - `PROFILE_PROTECTED` (exit 5) means the user marked the profile read-only.
@@ -47,7 +47,7 @@ jenkins-cli logs --job api --build 42 --grep 'ERROR|Exception' --context 3 --pla
 jenkins-cli build api --branch main --param ENV=staging --watch --json
 
 # Rerun the last failed build
-jenkins-cli rerun api --json
+jenkins-cli build api --rerun --json
 
 # Check a Declarative Jenkinsfile before pushing it (exit 1: errors, with line and column when Jenkins gives them)
 jenkins-cli lint Jenkinsfile --json

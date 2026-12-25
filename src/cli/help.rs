@@ -37,7 +37,7 @@ pub const BUILD_METADATA_HELP: &str = "JSON build metadata (status, history, wai
 
 History only:
   changeSets[]    Commits per checkout, oldest first, at most 20 per
-                  build (changesTruncated: `changes --build N --limit`
+                  build (changesTruncated: `status --changes --build N --limit`
                   shows more); --no-changes skips them
   failure         Worst stage and failed step; the reason is often
                   only in `logs --stage <name>`
@@ -69,22 +69,20 @@ pub const FULL_HELP_COMMANDS: &[&[&str]] = &[
     &["auth", "rename"],
     &["auth", "logout"],
     &["list"],
-    &["params"],
-    &["config"],
-    &["create"],
+    &["job"],
+    &["job", "params"],
+    &["job", "config"],
+    &["job", "create"],
     &["build"],
     &["status"],
     &["history"],
     &["wait"],
     &["logs"],
     &["tests"],
-    &["changes"],
     &["artifacts"],
-    &["run"],
     &["cancel"],
     &["queue"],
     &["nodes"],
-    &["rerun"],
     &["replay"],
     &["lint"],
     &["input"],

@@ -83,6 +83,34 @@ pub async fn run(
     branch_param_passed: bool,
 ) -> Result<u8, CliError> {
     let session = open_session(ctx, global, "build")?;
+    let has_build_selector = args.build.build.is_some()
+        || args
+            .build_url
+            .build_url
+            .as_deref()
+            .is_some_and(|u| !u.trim().is_empty());
+    if !args.rerun && has_build_selector {
+        return Err(CliError::usage(
+            "--build and --build-url require --rerun.",
+            vec!["Pass --rerun to rebuild a past build with its recorded parameters.".to_string()],
+        ));
+    }
+    if args.rerun {
+        if args.branch.is_some()
+            || !args.param.is_empty()
+            || args.without_params
+            || args.default_branch
+            || branch_param_passed
+        {
+            return Err(CliError::usage(
+                "--rerun reuses the source build's recorded parameters and cannot be combined with --branch, --branch-param, --param, or --without-params.",
+                vec!["Remove the parameter override flags, or drop --rerun to trigger a new build with custom parameters.".to_string()],
+            ));
+        }
+        assert_protected_mutation_allowed(&session.env)?;
+        let interval_ms = parse_watch_interval_ms(args.interval.interval.as_deref())?;
+        return rerun::run_build_rerun(ctx, &session, args, interval_ms).await;
+    }
     let custom_params = parse_build_custom_params(&args.param)?;
     let branch_param = normalize_branch_param(if branch_param_passed {
         &args.branch_param
@@ -435,7 +463,7 @@ async fn run_build_once(
     ))
 }
 
-async fn finish_watch(ctx: &Context, display: &str, watched: &WaitResult) -> Option<u8> {
+pub(super) async fn finish_watch(ctx: &Context, display: &str, watched: &WaitResult) -> Option<u8> {
     if watched.cancelled || watched.cancel_issued {
         return None;
     }
@@ -925,7 +953,7 @@ pub async fn watch_active(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn watch_triggered(
+pub(super) async fn watch_triggered(
     ctx: &Context,
     session: &Session,
     label: &str,

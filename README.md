@@ -95,9 +95,10 @@ jenkins-cli build api --branch main --watch
 
 ```bash
 jenkins-cli list --refresh
-jenkins-cli params --job api
+jenkins-cli job params --job api
 jenkins-cli build api --param DEPLOY_ENV=staging --watch
 jenkins-cli status --job api
+jenkins-cli status --job api --changes --build 42
 jenkins-cli history --job api
 jenkins-cli logs --job api --build 42
 jenkins-cli logs --job api --build lastSuccessful
@@ -110,13 +111,13 @@ such as `status` and `logs` use the latest build unless you select one explicitl
 `--build` also accepts `lastSuccessful`, `lastStable`, `lastFailed`, or
 `lastCompleted`.
 
-| Task            | Commands                                                             |
-| --------------- | -------------------------------------------------------------------- |
-| Monitor work    | `run`, `queue`, `nodes`, `wait`                                      |
-| Inspect a build | `status`, `history`, `logs`, `tests`, `changes`, `artifacts`         |
-| Change work     | `build`, `cancel`, `rerun`, `replay`, `input approve`, `input abort` |
-| Manage items    | `config`, `create`                                                   |
-| Check a change  | `lint`                                                               |
+| Task            | Commands                                                                |
+| --------------- | ----------------------------------------------------------------------- |
+| Monitor work    | `queue` (`--running`), `nodes`, `wait`                                  |
+| Inspect a build | `status` (`--changes`), `history`, `logs`, `tests`, `artifacts`         |
+| Change work     | `build` (`--rerun`), `cancel`, `replay`, `input approve`, `input abort` |
+| Manage items    | `job params`, `job config`, `job create`                                |
+| Check a change  | `lint`                                                                  |
 
 `replay` runs a Pipeline build again with an edited Jenkinsfile, without
 committing it, like the Replay button in Jenkins. The new build reuses the
@@ -146,14 +147,14 @@ fails with `JENKINSFILE_NOT_DECLARATIVE` (exit `2`); try it with `replay
 --script` instead. A controller without the Pipeline: Declarative plugin fails
 with `LINT_UNAVAILABLE` (exit `4`).
 
-`config` prints a job's or folder's `config.xml`; `config --apply` replaces it,
-for example to change a Pipeline job's script for good. Jenkins validates the XML
-and keeps the old config if it rejects it:
+`job config` prints a job's or folder's `config.xml`; `job config --apply`
+replaces it, for example to change a Pipeline job's script for good. Jenkins
+validates the XML and keeps the old config if it rejects it:
 
 ```bash
-jenkins-cli config api > config.xml
+jenkins-cli job config api > config.xml
 # edit config.xml
-jenkins-cli config api --apply config.xml
+jenkins-cli job config api --apply config.xml
 ```
 
 Find options and examples in the CLI:
@@ -304,7 +305,7 @@ branch switch (compare `previousSha..sha` on the git host), and `unchanged`.
 The verdict is about Jenkins' list: the commit filters and the 20-commit cap
 can still trim `changeSets`. `--no-changes` and `--no-stages` trim the output
 and the requests; `--exclude-author`, `--repo` and the other commit filters
-work on `history` and `changes` alike:
+work on `history` and `status --changes` alike:
 
 ```bash
 jenkins-cli history --job api --json --repo api-service --exclude-author release-bot
@@ -313,7 +314,7 @@ jenkins-cli history --job api --json --repo api-service --exclude-author release
 With an author or message filter the CLI asks Jenkins for up to 200 commits
 per repo (or `--limit`, if higher), so matches past the first 20 are found;
 without one the request is the same as before. When `changesTruncated` (or
-`pagination.truncated`) is true, run `changes --build <n> --limit <more>`.
+`pagination.truncated`) is true, run `status --changes --build <n> --limit <more>`.
 Jenkins lists a repo's commits oldest first and names no repo, so the CLI ties
 a list to its checkout by the checkout's head commit. A list cut short at the
 limit lacks it; then one more request fetches just the commit IDs of the
@@ -365,9 +366,7 @@ build result instead, which `--json` reports as `data.result` with `ok: true`.
 | `124` | `wait --timeout` elapsed before the build finished                                           |                                                                |
 | `130` | Interrupted with Ctrl+C, or a prompt was cancelled                                           | `OPERATION_CANCELLED`                                          |
 
-A watch is `build --watch`, `wait`, `replay --follow`, or `status --watch`
-when it skips the interactive job menu (with `--non-interactive`, `--quiet`,
-`--build`, `--build-url`, or no terminal).
+A watch is `build --watch`, `wait`, or `replay --follow`.
 
 The full list of error codes and their exit codes is in
 [`src/error.rs`](src/error.rs) (`ErrorCode::exit_code`).

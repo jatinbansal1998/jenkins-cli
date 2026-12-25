@@ -297,24 +297,27 @@ describe.skipIf(!jenkinsUrl || process.platform === "win32")(
       });
     }, 120_000);
 
-    test("Esc stops a status watch and leaves the build running", async () => {
+    test("Esc stops a watch started from the status menu and leaves the build running", async () => {
       await withCliHome(async (home) => {
         const buildUrl = await startedBuild("cli-slow");
         try {
-          // The stop message shares a terminal line with the spinner, so the
-          // status menu that follows is the line to synchronize on.
+          // Watch is the 4th action in STATUS_MENU; Esc ends the watch and
+          // moves the flow to the "Check another job?" confirmation prompt.
           const session = await observeInteractiveCli(
             home,
             [
               "status",
               "--job-url",
               `${jenkinsUrl}/job/cli-slow/`,
-              "--watch",
               "--no-banner",
             ],
             [
+              {
+                text: `Action for ${jenkinsUrl}/job/cli-slow`,
+                input: `${down.repeat(3)}\r`,
+              },
               { text: controlsHint, input: esc },
-              { text: `Action for ${jenkinsUrl}/job/cli-slow`, input: "" },
+              { text: "Check another job?", input: "" },
             ],
           );
           expect(session.output).toContain("Wait stopped.");

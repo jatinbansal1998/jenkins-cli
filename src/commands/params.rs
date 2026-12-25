@@ -12,7 +12,7 @@ use crate::session::{OutputMode, Session};
 use crate::targets::resolve_job_target;
 
 pub async fn run(ctx: &Context, global: &GlobalArgs, args: &ParamsArgs) -> Result<(), CliError> {
-    let session = open_session(ctx, global, "params")?;
+    let session = open_session(ctx, global, "job params")?;
     run_with(&session, args).await
 }
 
@@ -33,7 +33,7 @@ pub async fn run_with(session: &Session, args: &ParamsArgs) -> Result<(), CliErr
     if session.mode == OutputMode::Json {
         let data: Vec<JobParameterDefinition> =
             definitions.into_iter().map(json_definition).collect();
-        emit_json_success("params", &data);
+        emit_json_success("job params", &data);
         return Ok(());
     }
     if definitions.is_empty() {

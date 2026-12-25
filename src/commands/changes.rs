@@ -1,118 +1,27 @@
-//! `changes`: why a build ran and which commits it contains.
+//! Shared build-changes formatting and pagination helpers for `status --changes`.
 
 use serde::Serialize;
 
-use super::{build_selector, open_session};
-use crate::cli::args::GlobalArgs;
-use crate::cli::commands::ChangesArgs;
-use crate::context::Context;
 use crate::error::{CliError, ErrorCode};
 use crate::format::{format_local_timestamp_or, format_table, table_header, truncate_cell};
-use crate::jenkins::changes::{SelectedChanges, select_changes};
+use crate::jenkins::changes::SelectedChanges;
 use crate::jenkins::models::{
     BuildCause, BuildCauseType, BuildChange, BuildChangeSet, BuildChangesReport,
 };
-use crate::output::{emit_json_success, write_stdout};
-use crate::session::{OutputMode, Session};
-use crate::targets::{ResolvedTarget, resolve_build_selector};
 
 const MAX_CHANGES_LIMIT: f64 = 1_000.0;
 const SUBJECT_WIDTH: usize = 72;
 
 #[derive(Debug, Serialize)]
-struct JsonChangesBuild {
+pub struct JsonPagination {
+    pub limit: u64,
+    pub returned: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
-    number: Option<i64>,
-    url: String,
+    pub total: Option<u64>,
+    pub truncated: bool,
 }
 
-#[derive(Debug, Serialize)]
-struct JsonPagination {
-    limit: u64,
-    returned: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    total: Option<u64>,
-    truncated: bool,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct JsonChanges {
-    build: JsonChangesBuild,
-    causes: Vec<BuildCause>,
-    change_sets: Vec<BuildChangeSet>,
-    pagination: JsonPagination,
-}
-
-pub async fn run(ctx: &Context, global: &GlobalArgs, args: &ChangesArgs) -> Result<(), CliError> {
-    let session = open_session(ctx, global, "changes")?;
-    let selector = build_selector(
-        &args.job,
-        args.build.build.as_deref(),
-        args.build_url.build_url.as_deref(),
-        None,
-    )?;
-    let limit = parse_limit(args.limit)?;
-    let target = resolve_build_selector(&session, &selector, !session.interactive()).await?;
-    let build_url = match target {
-        ResolvedTarget::Build { build_url, .. } => build_url,
-        other => last_build_url(&session, other).await?,
-    };
-    let filter = args.filter.filter();
-    let report = session
-        .client
-        .get_build_changes(&build_url, filter.fetch_limit(limit), args.paths)
-        .await?;
-    let selected = select_changes(&report.change_sets, &filter, limit);
-    if session.mode == OutputMode::Json {
-        emit_json_success(
-            "changes",
-            &JsonChanges {
-                build: JsonChangesBuild {
-                    number: report.build_number,
-                    url: report.build_url.clone(),
-                },
-                causes: report.causes.clone(),
-                pagination: JsonPagination {
-                    limit,
-                    returned: selected.returned,
-                    total: (!selected.truncated).then_some(selected.returned),
-                    truncated: selected.truncated,
-                },
-                change_sets: selected.change_sets,
-            },
-        );
-        return Ok(());
-    }
-    write_stdout(&render_changes(&report, &selected, limit));
-    Ok(())
-}
-
-async fn last_build_url(session: &Session, target: ResolvedTarget) -> Result<String, CliError> {
-    let ResolvedTarget::Job(target) = target else {
-        return Err(CliError::usage(
-            "Changes require a build or job target.",
-            vec![],
-        ));
-    };
-    session
-        .client
-        .get_last_build(&target.job_url)
-        .await?
-        .map(|last| last.build_url)
-        .ok_or_else(|| {
-            CliError::new(
-                ErrorCode::NoBuilds,
-                format!("No builds found for {}.", target.job_label),
-                vec![
-                    "Trigger a build first, or pass --build <number> or --build-url <url>."
-                        .to_string(),
-                ],
-            )
-        })
-}
-
-fn parse_limit(value: f64) -> Result<u64, CliError> {
+pub fn parse_limit(value: f64) -> Result<u64, CliError> {
     if value.fract() != 0.0 || value <= 0.0 || value > MAX_CHANGES_LIMIT {
         return Err(CliError::new(
             ErrorCode::InvalidLimit,
@@ -123,7 +32,11 @@ fn parse_limit(value: f64) -> Result<u64, CliError> {
     Ok(value as u64)
 }
 
-fn render_changes(report: &BuildChangesReport, selected: &SelectedChanges, limit: u64) -> String {
+pub fn render_changes(
+    report: &BuildChangesReport,
+    selected: &SelectedChanges,
+    limit: u64,
+) -> String {
     let build = report
         .build_number
         .filter(|&n| n != 0)

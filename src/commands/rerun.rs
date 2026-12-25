@@ -1,21 +1,22 @@
-//! `rerun`: trigger a job again with a build's recorded parameters.
+//! Rerun helpers for `build --rerun` and interactive menus: trigger a job
+//! again with a build's recorded parameters.
 
 use indexmap::IndexMap;
 use serde::Serialize;
 
+use super::build::{finish_watch, watch_triggered};
 use super::trigger::{Triggered, print_started, trigger};
-use super::{build_target_selector, open_session};
-use crate::cli::args::GlobalArgs;
-use crate::cli::commands::BuildTargetArgs;
+use super::{ActiveBuild, build_selector, build_target_selector};
+use crate::cli::commands::{BuildArgs, BuildTargetArgs};
 use crate::config::resolve::assert_protected_mutation_allowed;
 use crate::context::Context;
 use crate::error::{CliError, ErrorCode};
 use crate::format::json::{JsonMutationTarget, json_trigger_target};
-use crate::jenkins::models::{BuildPermalink, BuildStatus};
+use crate::jenkins::models::{BuildPermalink, BuildStatus, TriggerBuildResult};
 use crate::jenkins::normalize::{extract_branch_from_params, to_param_record};
 use crate::output::{emit_json_success, print_ok};
 use crate::session::{OutputMode, Session};
-use crate::targets::{ResolvedTarget, resolve_build_selector, resolve_job_target};
+use crate::targets::{ResolvedTarget, SelectorArgs, resolve_build_selector, resolve_job_target};
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -30,6 +31,8 @@ struct JsonSource {
 struct RerunReceipt {
     source: JsonSource,
     target: JsonMutationTarget,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    result: Option<String>,
 }
 
 /// A triggered rerun and the build it copied.
@@ -40,21 +43,91 @@ pub struct Rerun {
     source_build_number: Option<i64>,
 }
 
-pub async fn run(
+/// `build --rerun`: rerun the last failed build (or exact `--build`/`--build-url`),
+/// optionally watching it to completion.
+pub async fn run_build_rerun(
     ctx: &Context,
-    global: &GlobalArgs,
-    args: &BuildTargetArgs,
-) -> Result<(), CliError> {
-    let session = open_session(ctx, global, "rerun")?;
-    run_with(&session, args).await
+    session: &Session,
+    args: &BuildArgs,
+    interval_ms: Option<u64>,
+) -> Result<u8, CliError> {
+    let selector = build_selector(
+        &args.job,
+        args.build.build.as_deref(),
+        args.build_url.build_url.as_deref(),
+        None,
+    )?;
+    let (rerun, job_label, job_url, source) = execute_rerun(session, &selector).await?;
+    let structured = session.mode == OutputMode::Json;
+    if !structured {
+        print_rerun_result(&job_label, &job_url, source, &rerun);
+    }
+    let watch = args.watch == Some(true);
+    if !watch {
+        if structured {
+            emit_json_success(
+                "build",
+                &RerunReceipt {
+                    source: JsonSource {
+                        build_url: rerun.source_build_url,
+                        build_number: rerun.source_build_number,
+                    },
+                    target: json_trigger_target(&rerun.triggered.result),
+                    result: None,
+                },
+            );
+        }
+        return Ok(0);
+    }
+    let active = ActiveBuild::triggered(&rerun.triggered);
+    let watched = watch_triggered(
+        ctx,
+        session,
+        &job_label,
+        &job_url,
+        &active,
+        interval_ms,
+        false,
+        structured,
+    )
+    .await?;
+    let code = finish_watch(ctx, &job_label, &watched).await.unwrap_or(0);
+    if structured {
+        let target = TriggerBuildResult {
+            build_url: watched.build_url.or(rerun.triggered.result.build_url),
+            build_number: watched.build_number.or(rerun.triggered.result.build_number),
+            ..rerun.triggered.result
+        };
+        emit_json_success(
+            "build",
+            &RerunReceipt {
+                source: JsonSource {
+                    build_url: rerun.source_build_url,
+                    build_number: rerun.source_build_number,
+                },
+                target: json_trigger_target(&target),
+                result: Some(watched.result),
+            },
+        );
+    }
+    Ok(code)
 }
 
-/// `run` on an open session, as the interactive menus call it.
+/// Interactive menu "Rerun last failed".
 pub async fn run_with(session: &Session, args: &BuildTargetArgs) -> Result<(), CliError> {
     let selector = build_target_selector(args)?;
     assert_protected_mutation_allowed(&session.env)?;
-    let target = resolve_build_selector(session, &selector, !session.interactive()).await?;
-    let (rerun, job_label, job_url, source) = match target {
+    let (rerun, job_label, job_url, source) = execute_rerun(session, &selector).await?;
+    print_rerun_result(&job_label, &job_url, source, &rerun);
+    Ok(())
+}
+
+async fn execute_rerun(
+    session: &Session,
+    selector: &SelectorArgs,
+) -> Result<(Rerun, String, String, &'static str), CliError> {
+    let target = resolve_build_selector(session, selector, !session.interactive()).await?;
+    Ok(match target {
         ResolvedTarget::Queue { .. } => {
             return Err(CliError::usage(
                 "Rerun requires a build or job target.",
@@ -106,22 +179,7 @@ pub async fn run_with(session: &Session, args: &BuildTargetArgs) -> Result<(), C
             .await?;
             (rerun, target.job_label, target.job_url, "failed build")
         }
-    };
-    if session.mode == OutputMode::Json {
-        emit_json_success(
-            "rerun",
-            &RerunReceipt {
-                source: JsonSource {
-                    build_url: rerun.source_build_url,
-                    build_number: rerun.source_build_number,
-                },
-                target: json_trigger_target(&rerun.triggered.result),
-            },
-        );
-        return Ok(());
-    }
-    print_rerun_result(&job_label, &job_url, source, &rerun);
-    Ok(())
+    })
 }
 
 /// The menus' "Rerun last build": the job's last build, whatever its result.

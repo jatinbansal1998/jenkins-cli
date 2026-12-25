@@ -5,11 +5,14 @@ status
 e]
 
 Show
-last
 build
 status
-for a
-job
+(and opt
+ionally
+causes/c
+ommits
+with --c
+hanges)
 
 Position
 als:
@@ -1143,100 +1146,471 @@ Options:
         L
   [strin
       g]
-        W
-      -  a
-      -  t
-      w  c
-      a  h
-      t  s
-      c  e
-      h  l
+        I
+      -  n
+      -  c
+      c  l
+      h  u
+      a  d
+      n  e
+      g  b
+      e  u
+      s  i
+        l
+        d
+        t
+        r
+        i
+        g
+        g
         e
+        r
         c
-        t
-        e
-        d
-        b
-        u
-        i
-        l
-        d
-        s
-        t
         a
-        t
         u
         s
-        u
+        e
+        s
+        a
         n
-        t
-        i
-        l
+        d
+        S
+        C
+        M
         c
         o
         m
-        p
-        l
-        e
-        t
+        m
         i
-        o
-        n
+        t
+        s
   [boole
      an]
   [defau
      lt:
   false]
-        P
+        S
+      -  h
       -  o
-      -  l
-      i  l
-      n  i
-      t  n
-      e  g
-      r  i
-      v  n
-      a  t
-      l  e
-        r
-        v
-        a
-        l
-        (
-        e
-        .
-        g
-        .
-        2
+      l  w
+      i  a
+      m  t
+      i  m
+      t  o
         s
-        ,
-        1
-        m
-        )
-        [
-        d
-        e
-        f
-        a
-        u
-        l
         t
-        :
-        1
-        s
-        r
-        i
-        s
-        i
+        N
+        c
+        h
+        a
         n
         g
-        t
-        o
-        5
+        e
         s
-        ]
-  [strin
-      g]
+        (
+        w
+        i
+        t
+        h
+        -
+        -
+        c
+        h
+        a
+        n
+        g
+        e
+        s
+        )
+  [numbe
+  r] [de
+  fault:
+     20]
+        I
+      -  n
+      -  c
+      p  l
+      a  u
+      t  d
+      h  e
+      s  e
+        a
+        c
+        h
+        c
+        h
+        a
+        n
+        g
+        e
+        '
+        s
+        a
+        f
+        f
+        e
+        c
+        t
+        e
+        d
+        f
+        i
+        l
+        e
+        p
+        a
+        t
+        h
+        s
+        (
+        i
+        m
+        p
+        l
+        i
+        e
+        s
+        -
+        -
+        c
+        h
+        a
+        n
+        g
+        e
+        s
+        )
+  [boole
+     an]
+  [defau
+     lt:
+  false]
+        K
+      -  e
+      -  e
+      r  p
+      e  c
+      p  o
+      o  m
+        m
+        i
+        t
+        s
+        f
+        r
+        o
+        m
+        r
+        e
+        p
+        o
+        s
+        w
+        h
+        o
+        s
+        e
+        n
+        a
+        m
+        e
+        o
+        r
+        r
+        e
+        m
+        o
+        t
+        e
+        U
+        R
+        L
+        c
+        o
+        n
+        t
+        a
+        i
+        n
+        s
+        t
+        h
+        i
+        s
+        (
+        r
+        e
+        p
+        e
+        a
+        t
+        a
+        b
+        l
+        e
+        )
+  [array
+       ]
+        D
+      -  r
+      -  o
+      e  p
+      x  c
+      c  o
+      l  m
+      u  m
+      d  i
+      e  t
+      -  s
+      r  f
+      e  r
+      p  o
+      o  m
+        r
+        e
+        p
+        o
+        s
+        w
+        h
+        o
+        s
+        e
+        n
+        a
+        m
+        e
+        o
+        r
+        r
+        e
+        m
+        o
+        t
+        e
+        U
+        R
+        L
+        c
+        o
+        n
+        t
+        a
+        i
+        n
+        s
+        t
+        h
+        i
+        s
+        (
+        r
+        e
+        p
+        e
+        a
+        t
+        a
+        b
+        l
+        e
+        )
+  [array
+       ]
+        K
+      -  e
+      -  e
+      a  p
+      u  c
+      t  o
+      h  m
+      o  m
+      r  i
+        t
+        s
+        w
+        h
+        o
+        s
+        e
+        a
+        u
+        t
+        h
+        o
+        r
+        c
+        o
+        n
+        t
+        a
+        i
+        n
+        s
+        t
+        h
+        i
+        s
+        (
+        r
+        e
+        p
+        e
+        a
+        t
+        a
+        b
+        l
+        e
+        )
+  [array
+       ]
+        D
+      -  r
+      -  o
+      e  p
+      x  c
+      c  o
+      l  m
+      u  m
+      d  i
+      e  t
+      -  s
+      a  w
+      u  h
+      t  o
+      h  s
+      o  e
+      r  a
+        u
+        t
+        h
+        o
+        r
+        c
+        o
+        n
+        t
+        a
+        i
+        n
+        s
+        t
+        h
+        i
+        s
+        (
+        r
+        e
+        p
+        e
+        a
+        t
+        a
+        b
+        l
+        e
+        )
+  [array
+       ]
+        K
+      -  e
+      -  e
+      m  p
+      e  c
+      s  o
+      s  m
+      a  m
+      g  i
+      e  t
+        s
+        w
+        h
+        o
+        s
+        e
+        m
+        e
+        s
+        s
+        a
+        g
+        e
+        c
+        o
+        n
+        t
+        a
+        i
+        n
+        s
+        t
+        h
+        i
+        s
+        (
+        r
+        e
+        p
+        e
+        a
+        t
+        a
+        b
+        l
+        e
+        )
+  [array
+       ]
+        D
+      -  r
+      -  o
+      e  p
+      x  c
+      c  o
+      l  m
+      u  m
+      d  i
+      e  t
+      -  s
+      m  w
+      e  h
+      s  o
+      s  s
+      a  e
+      g  m
+      e  e
+        s
+        s
+        a
+        g
+        e
+        c
+        o
+        n
+        t
+        a
+        i
+        n
+        s
+        t
+        h
+        i
+        s
+        (
+        r
+        e
+        p
+        e
+        a
+        t
+        a
+        b
+        l
+        e
+        )
+  [array
+       ]
 
 JSON
 build
@@ -1751,6 +2125,14 @@ only:
                   d
                   :
                   `
+                  s
+                  t
+                  a
+                  t
+                  u
+                  s
+                  -
+                  -
                   c
                   h
                   a

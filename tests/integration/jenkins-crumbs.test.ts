@@ -65,11 +65,11 @@ describe.skipIf(!jenkinsUrl)("compiled CLI CSRF crumbs on real Jenkins", () => {
     try {
       await withCliHome(async (home) => {
         const item = `cli-crumb-copy-${Date.now()}`;
-        // Jenkins holds a copied job until it is saved, so `create` posts
+        // Jenkins holds a copied job until it is saved, so `job create` posts
         // twice: createItem, then submitDescription to release it.
         const created = await invokeCli(
           home,
-          ["create", item, "--copy-from", "cli-smoke", "--json"],
+          ["job", "create", item, "--copy-from", "cli-smoke", "--json"],
           { JENKINS_URL: proxy.root },
         );
         expect(created.exitCode, created.output).toBe(0);

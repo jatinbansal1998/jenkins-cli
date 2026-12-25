@@ -18,7 +18,6 @@ pub mod queue;
 pub mod refresh_job_cache;
 pub mod replay;
 pub mod rerun;
-pub mod run;
 pub mod status;
 pub mod tests;
 pub mod trigger;
@@ -230,7 +229,7 @@ pub async fn dispatch_job_menu_action(
         MenuAction::ViewParams => params::run_with(session, &command_args(&flag)).await?,
         MenuAction::Status => {
             let target = resolve_job_target(session, None, Some(job_url), true).await?;
-            status::show_job(ctx, session, target, false, None).await?;
+            status::show_job(ctx, session, target).await?;
         }
         MenuAction::History => {
             history::run_with(ctx, session, &command_args(&flag)).await?;

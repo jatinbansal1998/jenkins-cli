@@ -3,7 +3,7 @@
 use chrono::Utc;
 use serde::Serialize;
 
-use super::run::running_build_label;
+use super::queue::running_build_label;
 use super::wait::{WaitOptions, wait_for_build};
 use super::{build_selector, open_session};
 use crate::cli::args::GlobalArgs;
