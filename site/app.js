@@ -1,164 +1,124 @@
-/* global document, window, localStorage, navigator */
+/* global document, window, localStorage, navigator, IntersectionObserver */
 
-const WARM_DATA = [
+// Medians from docs/performance.md, "Compared with the official Jenkins CLI".
+// The jar's -http mode does not apply to printing its version.
+const OFFICIAL_DATA = [
   {
-    cmd: "--version",
-    wall: { ts: 19.0, rs: 0.84, ratio: "23×" },
-    cpu: { ts: 23.3, rs: 0.64, ratio: "37×" },
-    rss: { ts: 44.7, rs: 5.5, ratio: "8.1×" },
+    task: "Print the version",
+    wall: { jar: 94.62, ours: 2.08 },
+    cpu: { jar: 138.15, ours: 1.94 },
+    rss: { jar: 44.87, ours: 12.0 },
   },
   {
-    cmd: "--help",
-    wall: { ts: 66.5, rs: 1.69, ratio: "39×" },
-    cpu: { ts: 123.5, rs: 1.98, ratio: "63×" },
-    rss: { ts: 85.4, rs: 6.1, ratio: "14×" },
+    task: "Check the login",
+    wall: { jar: 596.58, http: 178.7, ours: 14.66 },
+    cpu: { jar: 376.78, http: 242.03, ours: 5.7 },
+    rss: { jar: 56.46, http: 50.54, ours: 12.0 },
   },
   {
-    cmd: "list --json",
-    wall: { ts: 35.9, rs: 4.85, ratio: "7.4×" },
-    cpu: { ts: 59.7, rs: 4.7, ratio: "13×" },
-    rss: { ts: 74.0, rs: 9.8, ratio: "7.6×" },
+    task: "Read a job's configuration",
+    wall: { jar: 564.21, http: 168.83, ours: 17.89 },
+    cpu: { jar: 355.85, http: 236.9, ours: 9.1 },
+    rss: { jar: 56.44, http: 50.5, ours: 12.0 },
   },
   {
-    cmd: "status --json",
-    wall: { ts: 56.6, rs: 10.8, ratio: "5.3×" },
-    cpu: { ts: 108.5, rs: 4.78, ratio: "23×" },
-    rss: { ts: 87.1, rs: 8.0, ratio: "11×" },
+    task: "Last 200 lines of a 4.9 MB log",
+    wall: { jar: 618.45, http: 221.65, ours: 59.93 },
+    cpu: { jar: 372.69, http: 248.03, ours: 9.4 },
+    rss: { jar: 56.62, http: 50.6, ours: 12.12 },
   },
   {
-    cmd: "history --json",
-    wall: { ts: 55.5, rs: 11.9, ratio: "4.7×" },
-    cpu: { ts: 105.0, rs: 6.33, ratio: "17×" },
-    rss: { ts: 86.0, rs: 8.1, ratio: "11×" },
+    task: "The whole 4.9 MB log",
+    wall: { jar: 656.44, http: 206.1, ours: 84.74 },
+    cpu: { jar: 515.76, http: 294.69, ours: 24.7 },
+    rss: { jar: 75.66, http: 61.29, ours: 22.27 },
   },
   {
-    cmd: "logs --tail 200",
-    wall: { ts: 82.1, rs: 26.4, ratio: "3.1×" },
-    cpu: { ts: 118.7, rs: 6.14, ratio: "19×" },
-    rss: { ts: 89.3, rs: 8.1, ratio: "11×" },
-  },
-  {
-    cmd: "auth status",
-    wall: { ts: 29.6, rs: 4.22, ratio: "7.0×" },
-    cpu: { ts: 53.6, rs: 2.29, ratio: "24×" },
-    rss: { ts: 65.6, rs: 7.7, ratio: "8.5×" },
+    task: "List jobs",
+    wall: { jar: 630.77, http: 209.44, ours: 98.47 },
+    cpu: { jar: 395.47, http: 253.73, ours: 41.52 },
+    rss: { jar: 57.54, http: 51.53, ours: 19.54 },
   },
 ];
 
-const COLD_DATA = [
-  {
-    cmd: "list --json",
-    wall: { ts: 60.0, rs: 50.0, ratio: "1.2×" },
-    cpu: { ts: 74.1, rs: 18.8, ratio: "3.9×" },
-    rss: { ts: 74.5, rs: 18.4, ratio: "4.0×" },
-  },
-  {
-    cmd: "status --json",
-    wall: { ts: 72.6, rs: 51.6, ratio: "1.4×" },
-    cpu: { ts: 110.2, rs: 17.5, ratio: "6.3×" },
-    rss: { ts: 80.9, rs: 18.3, ratio: "4.4×" },
-  },
-  {
-    cmd: "history --json",
-    wall: { ts: 72.7, rs: 52.9, ratio: "1.4×" },
-    cpu: { ts: 98.3, rs: 18.3, ratio: "5.4×" },
-    rss: { ts: 80.1, rs: 18.4, ratio: "4.4×" },
-  },
-  {
-    cmd: "logs --tail 200",
-    wall: { ts: 93.0, rs: 62.5, ratio: "1.5×" },
-    cpu: { ts: 116.4, rs: 17.1, ratio: "6.8×" },
-    rss: { ts: 83.5, rs: 18.4, ratio: "4.5×" },
-  },
-];
+const SERIES = ["jar", "http", "ours"];
 
 function formatVal(value, metric) {
-  if (metric === "rss") {
-    return `${value.toFixed(1)} MiB`;
-  }
-  const formatted = value >= 10 ? value.toFixed(1) : value.toFixed(2);
-  return `${formatted} ms`;
+  const digits = value >= 100 ? 0 : value >= 10 ? 1 : 2;
+  return `${value.toFixed(digits)} ${metric === "rss" ? "MiB" : "ms"}`;
 }
 
-function renderChart(container, rows, metric) {
-  const maxVal = Math.max(
-    ...rows.map((row) => Math.max(row[metric].ts, row[metric].rs)),
-  );
-
+function renderChart(container, metric) {
+  const max = Math.max(...OFFICIAL_DATA.map((row) => row[metric].jar));
   container.textContent = "";
-  for (const row of rows) {
-    const item = row[metric];
-    const rowEl = document.createElement("div");
-    rowEl.className = "bar-row";
-
+  for (const row of OFFICIAL_DATA) {
     const label = document.createElement("div");
     label.className = "bar-label";
-    label.textContent = row.cmd;
+    label.textContent = row.task;
 
     const tracks = document.createElement("div");
     tracks.className = "bar-tracks";
-
-    const series = [
-      { cls: "ts", val: item.ts },
-      { cls: "rs", val: item.rs },
-    ];
-
-    for (const s of series) {
+    for (const name of SERIES) {
+      const value = row[metric][name];
+      if (value === undefined) {
+        continue;
+      }
       const track = document.createElement("div");
-      track.className = "bar-track";
-
+      track.className = `bar-track ${name}`;
       const fill = document.createElement("div");
-      fill.className = `bar-fill ${s.cls}`;
-      const pct = Math.max(1.5, (s.val / maxVal) * 82);
-      fill.style.width = `${pct.toFixed(2)}%`;
-
-      const val = document.createElement("span");
-      val.className = `bar-val ${s.cls}`;
-      val.textContent = formatVal(s.val, metric);
-
-      track.append(fill, val);
+      fill.className = "bar-fill";
+      fill.style.width = `${Math.max(0.5, (value / max) * 82).toFixed(2)}%`;
+      const text = document.createElement("span");
+      text.textContent = formatVal(value, metric);
+      track.append(fill, text);
       tracks.append(track);
     }
 
-    const badge = document.createElement("span");
-    badge.className = "speedup-badge";
-    badge.textContent = item.ratio;
-
-    rowEl.append(label, tracks, badge);
+    const rowEl = document.createElement("div");
+    rowEl.className = "bar-row";
+    rowEl.append(label, tracks);
     container.append(rowEl);
   }
 }
 
-function initCharts() {
-  const warmContainer = document.getElementById("chart-warm");
-  const coldContainer = document.getElementById("chart-cold");
-  if (warmContainer) {
-    renderChart(warmContainer, WARM_DATA, "wall");
+function initChart() {
+  const chart = document.getElementById("chart-official");
+  if (!chart) {
+    return;
   }
-  if (coldContainer) {
-    renderChart(coldContainer, COLD_DATA, "wall");
+  renderChart(chart, "wall");
+  const buttons = [...document.querySelectorAll("[data-metric]")];
+  for (const btn of buttons) {
+    btn.addEventListener("click", () => {
+      for (const other of buttons) {
+        other.setAttribute("aria-pressed", String(other === btn));
+      }
+      renderChart(chart, btn.getAttribute("data-metric"));
+    });
   }
+}
 
-  for (const group of document.querySelectorAll("[data-metric-group]")) {
-    const which = group.getAttribute("data-metric-group");
-    const buttons = [...group.querySelectorAll("[data-metric]")];
-    for (const btn of buttons) {
-      btn.addEventListener("click", () => {
-        const metric = btn.getAttribute("data-metric");
-        if (!metric) {
-          return;
-        }
-        for (const other of buttons) {
-          other.setAttribute("aria-pressed", String(other === btn));
-        }
-        if (which === "warm" && warmContainer) {
-          renderChart(warmContainer, WARM_DATA, metric);
-        } else if (which === "cold" && coldContainer) {
-          renderChart(coldContainer, COLD_DATA, metric);
-        }
-      });
-    }
+/** Plays the muted demo while it is on screen, unless the visitor asked for less motion. */
+function initDemo() {
+  const video = document.querySelector(".demo video");
+  if (!video || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    return;
   }
+  let pausedByPage = true;
+  new IntersectionObserver(
+    ([entry]) => {
+      if (entry.isIntersecting && pausedByPage) {
+        pausedByPage = false;
+        // A browser that blocks autoplay leaves the poster and the controls.
+        video.play().catch(() => undefined);
+      } else if (!entry.isIntersecting && !video.paused) {
+        // A visitor's own pause stays a pause when they scroll back.
+        pausedByPage = true;
+        video.pause();
+      }
+    },
+    { threshold: 0.35 },
+  ).observe(video);
 }
 
 function initTabs() {
@@ -300,7 +260,8 @@ function initCopyButtons() {
   }
 }
 
-initCharts();
+initChart();
+initDemo();
 initTabs();
 initThemeToggle();
 initCopyButtons();
