@@ -23,8 +23,8 @@
   --accent-soft-dark: #13291e;
   --amber-light: #a65f0a;
   --amber-dark: #f5a524;
-  --bar-ts-light: #bfc7d6;
-  --bar-ts-dark: #3a4254;
+  --bar-jar-light: #bfc7d6;
+  --bar-jar-dark: #3a4254;
   --bar-rs-light: #1f8a58;
   --bar-rs-dark: #30a46c;
 
@@ -40,7 +40,7 @@
   --accent-ink: var(--accent-ink-light);
   --accent-soft: var(--accent-soft-light);
   --amber: var(--amber-light);
-  --bar-ts: var(--bar-ts-light);
+  --bar-jar: var(--bar-jar-light);
   --bar-rs: var(--bar-rs-light);
 
   --radius-sm: 6px;
@@ -70,7 +70,7 @@
     --accent-ink: var(--accent-ink-dark);
     --accent-soft: var(--accent-soft-dark);
     --amber: var(--amber-dark);
-    --bar-ts: var(--bar-ts-dark);
+    --bar-jar: var(--bar-jar-dark);
     --bar-rs: var(--bar-rs-dark);
   }
 }
@@ -98,7 +98,7 @@
       var(--accent-soft-dark)
     );
     --amber: light-dark(var(--amber-light), var(--amber-dark));
-    --bar-ts: light-dark(var(--bar-ts-light), var(--bar-ts-dark));
+    --bar-jar: light-dark(var(--bar-jar-light), var(--bar-jar-dark));
     --bar-rs: light-dark(var(--bar-rs-light), var(--bar-rs-dark));
   }
 }
@@ -580,6 +580,27 @@ h1 {
   color: #fbbf24;
 }
 
+/* Demo video */
+.demo {
+  margin: 40px 0 0;
+}
+
+.demo video {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: #0d0f13;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+}
+
+.demo figcaption {
+  max-width: 80ch;
+  margin-top: 12px;
+  font-size: 14px;
+  color: var(--muted);
+}
+
 /* KPI strip */
 .kpi-strip {
   display: grid;
@@ -804,8 +825,8 @@ h3 {
   border-radius: 3px;
 }
 
-.swatch-ts {
-  background: var(--bar-ts);
+.swatch-jar {
+  background: var(--bar-jar);
 }
 .swatch-rs {
   background: var(--bar-rs);
@@ -825,12 +846,9 @@ h3 {
 }
 
 .bar-label {
-  font-family: var(--font-mono);
-  font-size: 13px;
+  font-size: 14px;
+  line-height: 1.35;
   color: var(--ink);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .bar-tracks {
@@ -857,8 +875,8 @@ h3 {
   }
 }
 
-.bar-fill.ts {
-  background: var(--bar-ts);
+.bar-fill.jar {
+  background: var(--bar-jar);
 }
 .bar-fill.rs {
   background: var(--bar-rs);
