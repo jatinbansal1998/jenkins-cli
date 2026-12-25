@@ -6,8 +6,9 @@ on:
 permissions:
   contents: read
 
-# The MACOS_RUNNER repository variable moves the macOS jobs to another provider's
-# runner label, for when GitHub has no macOS machines. Unset means GitHub.
+# The MACOS_RUNNER repository variable moves a pull request's macOS jobs to
+# another provider's runner label, for when GitHub has no macOS machines. Those
+# minutes are paid, so runs on main always use GitHub.
 jobs:
   changes:
     name: Detect changed areas
@@ -22,18 +23,25 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
-      # Docs-only changes skip the test suites. Rust-only changes skip the
-      # harness tests and harness-only changes skip the Rust tests; anything
-      # else (workflows, fixtures, shell scripts), or a base that cannot be
-      # diffed (a new branch), runs everything.
+      # `code` builds the CLI and runs the Jenkins suites, `rust` the Rust
+      # tests, and `harness` the harness tests. Docs-only changes run none of
+      # them, and tooling the Jenkins suites never load runs only `harness`.
+      # Anything unlisted (workflows, fixtures, shell scripts), or a base that
+      # cannot be diffed (a new branch), runs everything.
       - name: Classify changed files
         id: classify
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           set -euo pipefail
+          code=false
           rust=false
           harness=false
+          # Dev dependencies are lint and docs tools; the scripts in
+          # package.json start the suites.
+          package_without_dev_deps() {
+            git show "$1:package.json" | jq -S 'del(.devDependencies)'
+          }
           if changed="$(git diff --name-only "$BASE_SHA" HEAD)"; then
             printf "%s\n" "$changed"
           else
@@ -43,15 +51,19 @@ jobs:
             case "$file" in
               "") ;;
               docs/* | assets/* | site/* | .github/ISSUE_TEMPLATE/* | .github/workflows/pages.yml | *.md) ;;
-              src/* | tests/*.rs | Cargo.toml | Cargo.lock | rust-toolchain.toml | clippy.toml) rust=true ;;
+              src/* | tests/*.rs | Cargo.toml | Cargo.lock | rust-toolchain.toml | clippy.toml) code=true rust=true ;;
               # The Rust test and keychain-handoff jobs run these too.
-              scripts/run-with-linux-keyring.ts | scripts/run-bounded.ts) rust=true harness=true ;;
-              scripts/*.ts | tests/*.ts | package.json | bun.lock | bunfig.toml | tsconfig.json | knip.json | .oxlintrc.json | .oxfmtrc.json) harness=true ;;
-              *) rust=true harness=true ;;
+              scripts/run-with-linux-keyring.ts | scripts/run-bounded.ts) code=true rust=true harness=true ;;
+              scripts/render-demo.ts | scripts/check-docs-paths.ts | scripts/compare-bench.ts | scripts/record-github-fixtures.ts) harness=true ;;
+              bun.lock | knip.json | .oxlintrc.json | .oxfmtrc.json) harness=true ;;
+              package.json)
+                harness=true
+                if [ "$(package_without_dev_deps "$BASE_SHA")" != "$(package_without_dev_deps HEAD)" ]; then code=true; fi
+                ;;
+              scripts/*.ts | tests/*.ts | bunfig.toml | tsconfig.json) code=true harness=true ;;
+              *) code=true rust=true harness=true ;;
             esac
           done <<< "$changed"
-          code=false
-          if [ "$rust" = true ] || [ "$harness" = true ]; then code=true; fi
           {
             echo "code=$code"
             echo "rust=$rust"
@@ -133,7 +145,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os == 'macos-latest' && vars.MACOS_RUNNER || matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-latest' && github.event_name == 'pull_request' && vars.MACOS_RUNNER || matrix.os }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
@@ -178,7 +190,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os == 'macos-latest' && vars.MACOS_RUNNER || matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-latest' && github.event_name == 'pull_request' && vars.MACOS_RUNNER || matrix.os }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
@@ -209,7 +221,7 @@ jobs:
             target: darwin-arm64
           - os: windows-latest
             target: windows-x64
-    runs-on: ${{ matrix.os == 'macos-latest' && vars.MACOS_RUNNER || matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-latest' && github.event_name == 'pull_request' && vars.MACOS_RUNNER || matrix.os }}
     timeout-minutes: 25
     env:
       CARGO_PROFILE_RELEASE_LTO: "off"
@@ -315,7 +327,7 @@ jobs:
           - os: windows-latest
             test-script: test:integration:jenkins
             extra-args: ""
-    runs-on: ${{ matrix.os == 'macos-latest' && vars.MACOS_RUNNER || matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-latest' && github.event_name == 'pull_request' && vars.MACOS_RUNNER || matrix.os }}
     # The mutation leg rebuilds the CLI once per canary.
     timeout-minutes: ${{ matrix.test-script == 'test:mutation:jenkins' && 45 || 30 }}
     steps:
@@ -403,7 +415,7 @@ jobs:
             asset: jenkins-cli-darwin-arm64
           - os: windows-latest
             asset: jenkins-cli-windows-x64.exe
-    runs-on: ${{ matrix.os == 'macos-latest' && vars.MACOS_RUNNER || matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-latest' && github.event_name == 'pull_request' && vars.MACOS_RUNNER || matrix.os }}
     timeout-minutes: 20
     permissions:
       contents: read
