@@ -11,6 +11,7 @@
         "allow": ["_class"]
       }
     ],
+    "typescript/no-explicit-any": "error",
     "typescript/no-floating-promises": "error",
     "typescript/no-misused-promises": "error",
     "typescript/consistent-type-imports": [
@@ -55,6 +56,41 @@
           {
             "name": "vitest",
             "message": "Use bun:test."
+          },
+          {
+            "name": "node:test",
+            "importNames": ["mock"],
+            "message": "Do not use node:test mock; test against the real program or an external I/O fake (see AGENTS.md)."
+          },
+          {
+            "name": "sinon",
+            "message": "Do not use sinon mocks/stubs/spies; test against the real program or an external I/O fake (see AGENTS.md)."
+          },
+          {
+            "name": "testdouble",
+            "message": "Do not use testdouble mocks; test against the real program or an external I/O fake (see AGENTS.md)."
+          },
+          {
+            "name": "nock",
+            "message": "Do not intercept HTTP with nock; use a local HTTP fake server or real controller (see AGENTS.md)."
+          },
+          {
+            "name": "msw",
+            "message": "Do not intercept HTTP with msw; use a local HTTP fake server or real controller (see AGENTS.md)."
+          },
+          {
+            "name": "bun:test",
+            "importNames": ["mock", "spyOn"],
+            "message": "Do not mock modules or functions; test against the real program or an external I/O fake (see AGENTS.md)."
+          },
+          {
+            "name": "@jest/globals",
+            "importNames": ["jest"],
+            "message": "Do not use jest mocks; test against the real program or an external I/O fake (see AGENTS.md)."
+          },
+          {
+            "name": "jest-mock",
+            "message": "Do not use jest-mock; test against the real program or an external I/O fake (see AGENTS.md)."
           }
         ],
         "patterns": [
@@ -70,8 +106,165 @@
               "vitest/*"
             ],
             "message": "Use the Bun equivalent (see the paths list)."
+          },
+          {
+            "group": ["sinon/*", "msw/*", "jest-mock/*", "testdouble/*"],
+            "message": "Do not import mocking libraries (see AGENTS.md)."
           }
         ]
+      }
+    ],
+    "eslint/no-restricted-globals": [
+      "error",
+      {
+        "name": "vi",
+        "message": "Do not use vitest's vi mocks; test against the real program or an external I/O fake (see AGENTS.md)."
+      },
+      {
+        "name": "jest",
+        "message": "Do not use jest mocks; test against the real program or an external I/O fake (see AGENTS.md)."
+      },
+      {
+        "name": "sinon",
+        "message": "Do not use sinon mocks; test against the real program or an external I/O fake (see AGENTS.md)."
+      }
+    ],
+    "eslint/no-restricted-properties": [
+      "error",
+      {
+        "object": "vi",
+        "property": "mock",
+        "message": "Module mocking is banned; test against the real program or an external I/O fake."
+      },
+      {
+        "object": "vi",
+        "property": "doMock",
+        "message": "Module mocking is banned; test against the real program or an external I/O fake."
+      },
+      {
+        "object": "vi",
+        "property": "spyOn",
+        "message": "Spying on internal methods is banned; assert observable behaviour instead."
+      },
+      {
+        "object": "vi",
+        "property": "fn",
+        "message": "Mock functions are banned; test against the real program or an external I/O fake."
+      },
+      {
+        "object": "vi",
+        "property": "stubGlobal",
+        "message": "Global stubbing is banned; test against the real program or an external I/O fake."
+      },
+      {
+        "object": "vi",
+        "property": "stubEnv",
+        "message": "Use real process/env setup rather than vi.stubEnv."
+      },
+      {
+        "object": "jest",
+        "property": "mock",
+        "message": "Module mocking is banned; test against the real program or an external I/O fake."
+      },
+      {
+        "object": "jest",
+        "property": "doMock",
+        "message": "Module mocking is banned; test against the real program or an external I/O fake."
+      },
+      {
+        "object": "jest",
+        "property": "spyOn",
+        "message": "Spying on internal methods is banned; assert observable behaviour instead."
+      },
+      {
+        "object": "jest",
+        "property": "fn",
+        "message": "Mock functions are banned; test against the real program or an external I/O fake."
+      },
+      {
+        "object": "mock",
+        "property": "module",
+        "message": "Module mocking is banned; test against the real program or an external I/O fake."
+      },
+      {
+        "object": "mock",
+        "property": "method",
+        "message": "Method mocking is banned; test against the real program or an external I/O fake."
+      },
+      {
+        "object": "mock",
+        "property": "fn",
+        "message": "Mock functions are banned; test against the real program or an external I/O fake."
+      },
+      {
+        "object": "mock",
+        "property": "getter",
+        "message": "Property mocking is banned; test against the real program or an external I/O fake."
+      },
+      {
+        "object": "mock",
+        "property": "property",
+        "message": "Property mocking is banned; test against the real program or an external I/O fake."
+      },
+      {
+        "object": "mock",
+        "property": "timers",
+        "message": "Timer mocking is banned; test real behaviour."
+      },
+      {
+        "object": "t",
+        "property": "mock",
+        "message": "Node test-context mocking (t.mock) is banned; test against the real program or an external I/O fake."
+      },
+      {
+        "object": "sinon",
+        "property": "stub",
+        "message": "Sinon stubs are banned; test against the real program or an external I/O fake."
+      },
+      {
+        "object": "sinon",
+        "property": "spy",
+        "message": "Sinon spies are banned; test against the real program or an external I/O fake."
+      },
+      {
+        "object": "sinon",
+        "property": "mock",
+        "message": "Sinon mocks are banned; test against the real program or an external I/O fake."
+      },
+      {
+        "object": "sinon",
+        "property": "fake",
+        "message": "Sinon fakes are banned; test against the real program or an external I/O fake."
+      },
+      {
+        "object": "test",
+        "property": "only",
+        "message": "Remove .only before committing so the full test suite runs."
+      },
+      {
+        "object": "it",
+        "property": "only",
+        "message": "Remove .only before committing so the full test suite runs."
+      },
+      {
+        "object": "describe",
+        "property": "only",
+        "message": "Remove .only before committing so the full test suite runs."
+      },
+      {
+        "object": "test",
+        "property": "skip",
+        "message": "Do not commit skipped tests; fix or delete them."
+      },
+      {
+        "object": "it",
+        "property": "skip",
+        "message": "Do not commit skipped tests; fix or delete them."
+      },
+      {
+        "object": "describe",
+        "property": "skip",
+        "message": "Do not commit skipped tests; fix or delete them."
       }
     ],
     "typescript/no-unsafe-type-assertion": "off",

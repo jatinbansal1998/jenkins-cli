@@ -14,7 +14,7 @@ import { join, resolve } from "node:path";
 
 // The script runs under bash on Linux and macOS only; Windows users download
 // the binary by hand.
-const describeUnix = process.platform === "win32" ? describe.skip : describe;
+const describeUnix = describe.skipIf(process.platform === "win32");
 
 // Every name the script can pick, so the fake checksums.txt covers the host.
 const ASSET_NAMES = [
