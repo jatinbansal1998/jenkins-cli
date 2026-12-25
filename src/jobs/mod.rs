@@ -114,7 +114,7 @@ pub fn cache_key(jenkins_url: &str) -> String {
     format!(
         "{}-{}",
         if safe.is_empty() { "jenkins" } else { safe },
-        &hex[..16]
+        hex.get(..16).unwrap_or(&hex)
     )
 }
 

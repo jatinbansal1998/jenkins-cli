@@ -1,3 +1,5 @@
+allow-unwrap-in-tests = true
+
 # Output goes through src/output.rs so --quiet and the EPIPE rule hold
 # everywhere. output.rs is the one module that allows these.
 disallowed-macros = [

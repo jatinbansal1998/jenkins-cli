@@ -132,8 +132,9 @@ fn is_not_declarative(message: &str) -> bool {
 
 /// Jenkins ends a message with ` @ line L, column C.` when it knows where.
 fn parse_error(message: &str) -> LintError {
-    static POSITION: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"^(?s)(.*?)\s*@ line (\d+), column (\d+)\.?\s*$").unwrap());
+    static POSITION: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(?s)(.*?)\s*@ line (\d+), column (\d+)\.?\s*$").expect("valid static regex")
+    });
     if let Some(captures) = POSITION.captures(message) {
         return LintError {
             message: captures[1].to_string(),

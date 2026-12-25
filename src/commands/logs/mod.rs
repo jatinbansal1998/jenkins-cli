@@ -1053,7 +1053,7 @@ async fn read_tail_snapshot(
                     }
                 })
         };
-        let whole_lines = &snapshot.text[cut..];
+        let whole_lines = snapshot.text.get(cut..).unwrap_or("");
         if start == 0 || output.kept_line_count(whole_lines) >= line_count {
             return Ok(Snapshot {
                 text: whole_lines.to_string(),
@@ -1446,12 +1446,13 @@ impl LineFilter {
                     })
                 }
                 Some(pos) => {
-                    let tail = &text[pos + 1..];
+                    let (complete_slice, tail) = text
+                        .split_at_checked(pos + 1)
+                        .expect("rfind('\\n') + 1 is on a UTF-8 boundary");
                     let partial_bytes = tail.len() as u64;
                     let start = template.next_offset.saturating_sub(partial_bytes);
                     self.partials
                         .insert(key, (tail.to_string(), start, template.clone()));
-                    let complete_slice = &text[..pos + 1];
                     let cleaned = match strip_concealed_metadata(complete_slice) {
                         std::borrow::Cow::Borrowed(_) => {
                             let mut complete = text;
@@ -1545,7 +1546,7 @@ impl LineFilter {
 
     fn process_line(&mut self, line: &str) {
         let body = strip_line_ending(line);
-        let ending = &line[body.len()..];
+        let ending = line.get(body.len()..).unwrap_or("");
         let Some(out) = transform_log_body(body, self.plain, self.strip_notes, self.no_timestamps)
         else {
             return;

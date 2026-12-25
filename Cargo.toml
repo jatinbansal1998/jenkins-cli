@@ -98,3 +98,10 @@ lto = "fat"
 codegen-units = 1
 strip = true
 panic = "abort"
+
+[lints.clippy]
+string_slice = "deny"
+unwrap_used = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"

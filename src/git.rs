@@ -446,12 +446,13 @@ fn parse_section_header(after_open: &str) -> Option<&str> {
         }
     }
     let close = close?;
-    let trailing = after_open[close + 1..].trim();
+    let (inner, rest) = after_open.split_at_checked(close)?;
+    let trailing = rest.strip_prefix(']')?.trim();
     if !trailing.is_empty() && !trailing.starts_with('#') && !trailing.starts_with(';') {
         // Inline `key = value` on the same line as `[section]`: defer to `git`.
         return None;
     }
-    Some(after_open[..close].trim())
+    Some(inner.trim())
 }
 
 fn is_section_prefix(lower_inner: &str, kind: &str) -> bool {
@@ -639,11 +640,8 @@ pub fn normalize_remote_url(raw: &str) -> Option<String> {
 }
 
 fn strip_ascii_prefix<'a>(value: &'a str, prefix: &[u8]) -> Option<&'a str> {
-    value
-        .as_bytes()
-        .get(..prefix.len())
-        .filter(|head| head.eq_ignore_ascii_case(prefix))
-        .map(|_| &value[prefix.len()..])
+    let (head, tail) = value.split_at_checked(prefix.len())?;
+    head.as_bytes().eq_ignore_ascii_case(prefix).then_some(tail)
 }
 
 fn is_windows_drive_path(value: &str) -> bool {

@@ -350,9 +350,11 @@ fn to_candidate(job: &JenkinsJob) -> JobCandidate {
 /// The one job a query names, or `JOB_AMBIGUOUS` listing the close ones.
 pub fn resolve_job_match(query: &str, jobs: &[JenkinsJob]) -> Result<JenkinsJob, CliError> {
     let trimmed = ensure_non_empty_query(query)?;
-    let options = resolve_job_candidates(trimmed, jobs)?;
-    if options.len() == 1 {
-        return Ok(options.into_iter().next().unwrap());
+    let mut options = resolve_job_candidates(trimmed, jobs)?;
+    if options.len() == 1
+        && let Some(only) = options.pop()
+    {
+        return Ok(only);
     }
     let candidates: Vec<JobCandidate> = options.iter().map(to_candidate).collect();
     let names: Vec<&str> = candidates.iter().map(|c| c.name.as_str()).collect();

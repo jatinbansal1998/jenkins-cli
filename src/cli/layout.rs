@@ -190,7 +190,7 @@ fn wrap_line(text: &str, columns: i64) -> String {
     }
     let mut rows = vec![String::new()];
     for (index, word) in text.split(' ').enumerate() {
-        let last = rows.last_mut().unwrap();
+        let last = rows.last_mut().expect("rows is initialized non-empty");
         *last = last.trim_start().to_string();
         let mut row_len = width_of(last);
         if index != 0 && row_len > 0 {
@@ -210,7 +210,9 @@ fn wrap_line(text: &str, columns: i64) -> String {
             if row_len + len > columns && row_len > 0 && len > 0 {
                 rows.push(String::new());
             }
-            rows.last_mut().unwrap().push_str(word);
+            if let Some(last) = rows.last_mut() {
+                last.push_str(word);
+            }
         }
     }
     rows.iter()
@@ -225,8 +227,10 @@ fn wrap_word(rows: &mut Vec<String>, word: &str, columns: i64) {
     let mut buf = [0u8; 4];
     for (i, &ch) in chars.iter().enumerate() {
         let cw = width_of(ch.encode_utf8(&mut buf));
-        if visible + cw <= columns {
-            rows.last_mut().unwrap().push(ch);
+        if visible + cw <= columns
+            && let Some(last) = rows.last_mut()
+        {
+            last.push(ch);
         } else {
             rows.push(ch.to_string());
             visible = 0;
@@ -237,9 +241,13 @@ fn wrap_word(rows: &mut Vec<String>, word: &str, columns: i64) {
             visible = 0;
         }
     }
-    if visible == 0 && rows.len() > 1 && rows.last().is_some_and(|l| !l.is_empty()) {
-        let tail = rows.pop().unwrap_or_default();
-        rows.last_mut().unwrap().push_str(&tail);
+    if visible == 0
+        && rows.len() > 1
+        && rows.last().is_some_and(|l| !l.is_empty())
+        && let Some(tail) = rows.pop()
+        && let Some(last) = rows.last_mut()
+    {
+        last.push_str(&tail);
     }
 }
 

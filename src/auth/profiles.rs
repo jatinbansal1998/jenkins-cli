@@ -169,7 +169,10 @@ impl ProfileStore {
     pub fn set_protection(&self, name: &str, protected: bool) -> Result<bool, CliError> {
         let mut config = self.read()?.unwrap_or_else(JenkinsConfig::empty);
         let profile_name = require_profile(&config, name)?;
-        let profile = config.profiles.get_mut(&profile_name).unwrap();
+        let profile = config
+            .profiles
+            .get_mut(&profile_name)
+            .expect("require_profile verified profile exists");
         if profile.protected == protected {
             return Ok(false);
         }

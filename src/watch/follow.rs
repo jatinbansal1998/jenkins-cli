@@ -252,12 +252,15 @@ impl<'a> BuildFollower<'a> {
                 self.baseline = Some(last_build_number(client, job_url).await?);
             }
             match client.get_queue_build(&queue_url).await? {
-                Some(item) if item.build_url.is_some() => {
-                    self.started(item.build_url.unwrap(), item.build_number);
-                    return Ok(None);
+                Some(item) => {
+                    if let Some(build_url) = item.build_url {
+                        self.started(build_url, item.build_number);
+                        return Ok(None);
+                    }
+                    if item.cancelled {
+                        return Ok(Some(FollowEvent::QueueCancelled));
+                    }
                 }
-                Some(item) if item.cancelled => return Ok(Some(FollowEvent::QueueCancelled)),
-                Some(_) => {}
                 None => {
                     let (Some(job_url), Some(baseline)) = (&self.job_url, self.baseline) else {
                         return Err(CliError::new(

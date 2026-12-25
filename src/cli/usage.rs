@@ -131,12 +131,14 @@ impl ArgScan {
                 if let Some(arg) = find_long(root, current, name) {
                     let canon = arg.get_long().unwrap_or(name);
                     if is_boolean(arg) {
-                        match explicit_boolean(inline, next, &mut i) {
-                            Some(on) => push_bool(&mut normalized, canon, on, &mut failed_active),
-                            None if inline.is_some() => {
-                                normalized.push(format!("--{canon}={}", inline.unwrap()))
+                        match (explicit_boolean(inline, next, &mut i), inline) {
+                            (Some(on), _) => {
+                                push_bool(&mut normalized, canon, on, &mut failed_active)
                             }
-                            None => push_bool(&mut normalized, canon, true, &mut failed_active),
+                            (None, Some(val)) => normalized.push(format!("--{canon}={val}")),
+                            (None, None) => {
+                                push_bool(&mut normalized, canon, true, &mut failed_active)
+                            }
                         }
                     } else if let Some(val) = inline {
                         normalized.push(format!("--{canon}={val}"));
@@ -180,9 +182,10 @@ impl ArgScan {
                 }
                 continue;
             }
-            let (letters, inline) = token[1..]
+            let short = token.strip_prefix('-').unwrap_or(token);
+            let (letters, inline) = short
                 .split_once('=')
-                .map_or((&token[1..], None), |(l, v)| (l, Some(v)));
+                .map_or((short, None), |(l, v)| (l, Some(v)));
             let shorts: Vec<char> = letters.chars().collect();
             for &ch in &shorts {
                 if find_short(root, current, ch).is_none() {
@@ -197,12 +200,10 @@ impl ArgScan {
                         normalized.push(format!("-{leading}"));
                     }
                     let canon = arg.get_long().unwrap_or_default();
-                    match explicit_boolean(inline, next, &mut i) {
-                        Some(on) => push_bool(&mut normalized, canon, on, &mut failed_active),
-                        None if inline.is_some() => {
-                            normalized.push(format!("--{canon}={}", inline.unwrap()))
-                        }
-                        None => push_bool(&mut normalized, canon, true, &mut failed_active),
+                    match (explicit_boolean(inline, next, &mut i), inline) {
+                        (Some(on), _) => push_bool(&mut normalized, canon, on, &mut failed_active),
+                        (None, Some(val)) => normalized.push(format!("--{canon}={val}")),
+                        (None, None) => push_bool(&mut normalized, canon, true, &mut failed_active),
                     }
                 }
                 known => match next_val {
