@@ -10,7 +10,7 @@ use serde_json::Value;
 use super::changes::short_branch_name;
 use super::http::truncate_with_ellipsis;
 use super::models::*;
-use super::urls::{canonical_job_url, job_url_to_full_name, origin};
+use super::urls::{canonical_job_url, decode_uri_component, job_url_to_full_name, origin};
 use crate::error::{CliError, ErrorCode};
 use crate::git::normalize_remote_url;
 use crate::util::{normalize_optional_string, trimmed};
@@ -871,6 +871,17 @@ fn test_count(v: Option<f64>) -> Option<u64> {
         .map(|n| n as u64)
 }
 
+fn matrix_configuration_from_url(child_url: &str) -> Option<String> {
+    let parsed = url::Url::parse(child_url).ok()?;
+    let segs: Vec<&str> = parsed.path().split('/').filter(|s| !s.is_empty()).collect();
+    if segs.len() < 2 {
+        return None;
+    }
+    let axis = segs.get(segs.len() - 2)?;
+    let decoded = decode_uri_component(axis)?;
+    decoded.contains('=').then_some(decoded)
+}
+
 fn test_duration_ms(v: f64) -> Option<i64> {
     (v.is_finite() && v >= 0.0).then(|| (v * 1_000.0).round() as i64)
 }
@@ -881,6 +892,7 @@ pub(crate) struct TestReportContext {
     pub build_result: Option<String>,
     pub report_url: String,
     pub include_failures: bool,
+    pub include_cases: bool,
 }
 
 pub(crate) fn normalize_test_report(
@@ -893,6 +905,7 @@ pub(crate) fn normalize_test_report(
         build_result,
         report_url,
         include_failures,
+        include_cases,
     } = ctx;
     let reported_passed = test_count(payload.pass_count);
     let failed = test_count(payload.fail_count).ok_or_else(malformed_test_report)?;
@@ -913,42 +926,70 @@ pub(crate) fn normalize_test_report(
         Some(_) => return Err(malformed_test_report()),
     };
     let mut failures = None;
-    if include_failures {
-        let suites = payload.suites.iter().flatten().chain(
-            payload
-                .child_reports
-                .iter()
-                .flatten()
-                .flat_map(|c| c.result.iter().flat_map(|r| r.suites.iter().flatten())),
-        );
+    let mut cases = None;
+    if include_failures || include_cases {
+        let top_suites = payload.suites.iter().flatten().map(|s| (None, s));
+        let child_suites = payload.child_reports.iter().flatten().flat_map(|c| {
+            let config = c
+                .child
+                .as_ref()
+                .and_then(|b| b.url.as_deref())
+                .and_then(matrix_configuration_from_url);
+            let suites = c
+                .result
+                .as_ref()
+                .and_then(|r| r.suites.as_deref())
+                .unwrap_or_default();
+            suites.iter().map(move |s| (config.clone(), s))
+        });
         let non_empty = |v: &Option<String>| v.clone().filter(|s| !s.is_empty());
-        let mut list = Vec::new();
-        for suite in suites {
+        let mut fail_list = Vec::new();
+        let mut case_list = Vec::new();
+        for (configuration, suite) in top_suites.chain(child_suites) {
             for case in suite.cases.iter().flatten() {
-                let is_failed = non_empty(&case.status).is_some_and(|s| {
+                let status = non_empty(&case.status);
+                let is_failed = status.as_deref().is_some_and(|s| {
                     s.eq_ignore_ascii_case("FAILED") || s.eq_ignore_ascii_case("REGRESSION")
                 }) || non_empty(&case.error_details).is_some()
                     || non_empty(&case.error_stack_trace).is_some();
-                if !is_failed {
+                if !include_cases && !is_failed {
                     continue;
                 }
-                list.push(TestFailure {
-                    suite: non_empty(&suite.name),
-                    class_name: non_empty(&case.class_name),
-                    name: non_empty(&case.name).ok_or_else(malformed_test_report)?,
-                    duration_ms: case
-                        .duration
-                        .map(|d| test_duration_ms(d).ok_or_else(malformed_test_report))
-                        .transpose()?,
-                    message: non_empty(&case.error_details),
-                    stack_trace: non_empty(&case.error_stack_trace),
-                });
+                let name = non_empty(&case.name).ok_or_else(malformed_test_report)?;
+                let duration = case.duration.and_then(test_duration_ms);
+                let suite_name = non_empty(&suite.name);
+                let class_name = non_empty(&case.class_name);
+                if include_cases {
+                    case_list.push(TestCaseSummary {
+                        configuration: configuration.clone(),
+                        suite: suite_name.clone(),
+                        class_name: class_name.clone(),
+                        name: name.clone(),
+                        duration_ms: duration,
+                        status: status.or_else(|| is_failed.then(|| "FAILED".to_string())),
+                    });
+                }
+                if include_failures && is_failed {
+                    fail_list.push(TestFailure {
+                        suite: suite_name,
+                        class_name,
+                        name,
+                        duration_ms: duration,
+                        message: non_empty(&case.error_details),
+                        stack_trace: non_empty(&case.error_stack_trace),
+                    });
+                }
             }
         }
-        if (list.len() as u64) < failed {
-            return Err(malformed_test_report());
+        if include_failures {
+            if (fail_list.len() as u64) < failed {
+                return Err(malformed_test_report());
+            }
+            failures = Some(fail_list);
         }
-        failures = Some(list);
+        if include_cases {
+            cases = Some(case_list);
+        }
     }
     Ok(BuildTestReport {
         build_number,
@@ -961,6 +1002,7 @@ pub(crate) fn normalize_test_report(
         duration_ms,
         report_url,
         failures,
+        cases,
     })
 }
 
@@ -1178,6 +1220,7 @@ mod tests {
                     build_result: None,
                     report_url: "r".to_string(),
                     include_failures: failures,
+                    include_cases: false,
                 },
             )
         };
@@ -1374,6 +1417,52 @@ load</textarea>"#;
             Some("load")
         );
         assert!(parse_replay_page("<form action=\"rebuild\">").is_none());
+    }
+
+    #[test]
+    fn normalize_test_report_preserves_matrix_axis_and_tolerates_negative_case_duration() {
+        let payload: ApiTestReport = serde_json::from_str(
+            r#"{
+              "failCount": 0,
+              "passCount": 2,
+              "skipCount": 0,
+              "totalCount": 2,
+              "duration": 0.5,
+              "childReports": [
+                {
+                  "child": { "url": "https://ci/job/mat/os=linux/4/" },
+                  "result": {
+                    "suites": [{ "name": "s", "cases": [{ "className": "T", "name": "ok", "status": "PASSED", "duration": -0.01 }] }]
+                  }
+                },
+                {
+                  "child": { "url": "https://ci/job/mat/os=mac/4/" },
+                  "result": {
+                    "suites": [{ "name": "s", "cases": [{ "className": "T", "name": "ok", "status": "PASSED", "duration": 0.25 }] }]
+                  }
+                }
+              ]
+            }"#,
+        )
+        .unwrap();
+        let report = normalize_test_report(
+            &payload,
+            TestReportContext {
+                build_url: "https://ci/job/mat/4/".to_string(),
+                build_number: Some(4),
+                build_result: Some("SUCCESS".to_string()),
+                report_url: "https://ci/job/mat/4/testReport/".to_string(),
+                include_failures: false,
+                include_cases: true,
+            },
+        )
+        .unwrap();
+        let cases = report.cases.unwrap();
+        assert_eq!(cases.len(), 2);
+        assert_eq!(cases[0].configuration.as_deref(), Some("os=linux"));
+        assert_eq!(cases[0].duration_ms, None);
+        assert_eq!(cases[1].configuration.as_deref(), Some("os=mac"));
+        assert_eq!(cases[1].duration_ms, Some(250));
     }
 
     #[test]

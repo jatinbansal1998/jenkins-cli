@@ -84,26 +84,6 @@ the only open item. There are no TODO or FIXME comments in source.
   - Do: document those env vars in `README.md`. Add `--ca-cert` and
     `--insecure` (with a loud warning) as profile fields.
 
-- [ ] **F12. No `open` command.**
-  - Today: `open_in_browser` (`src/process.rs`) is used only by `run`
-    (`src/commands/run.rs`) and `auth login` (`src/commands/auth.rs`).
-  - Why it matters: "open this build in the browser" is a two-second task
-    that today requires copying a URL.
-  - Do: `jenkins-cli open --job X [--build N]` using `open_in_browser`.
-
-- [ ] **F13. `tests` cannot compare with the previous build.**
-  - Today: `src/commands/tests.rs` shows one build only.
-  - Why it matters: "which tests started failing in this build" is the
-    actual question.
-  - Do: add `--diff` that fetches the previous completed build's report
-    and shows newly failed and newly fixed cases.
-
-- [ ] **F14. No force-kill for stuck builds.**
-  - Today: only `stop_build` (`<build>/stop` in `src/jenkins/client.rs`).
-    Jenkins also offers `/term` and `/kill` for pipelines that ignore stop.
-  - Why it matters: a hung pipeline cannot be killed from the CLI.
-  - Do: `cancel --force` escalates stop, then term, then kill.
-
 ### Windows
 
 - [ ] **F15.** The `install` script refuses Windows and there is no
@@ -116,7 +96,7 @@ the only open item. There are no TODO or FIXME comments in source.
 
 Job enable/disable/delete/rename, node online/offline,
 credentials management, plugin install, script console, safe-restart and
-quiet-down, restart-from-stage, views, fingerprints, artifact
+quiet-down, views, fingerprints, artifact
 upload, bearer/OIDC/mTLS auth.
 
 ## Hygiene: CI, tests, docs, repo

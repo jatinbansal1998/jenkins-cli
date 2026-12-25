@@ -1,5 +1,8 @@
-//! `tests`: a completed build's JUnit summary and, with `--failed`, its
-//! failing cases.
+//! `tests`: a completed build's JUnit summary, optional failing cases
+//! (`--failed`), comparison against the previous completed build (`--diff`),
+//! and slowest cases (`--slowest <N>`).
+
+use std::collections::{HashMap, HashSet};
 
 use serde::Serialize;
 
@@ -9,12 +12,16 @@ use crate::cli::commands::TestsArgs;
 use crate::context::Context;
 use crate::error::{CliError, ErrorCode};
 use crate::format::format_duration;
-use crate::jenkins::models::{BuildPermalink, BuildTestReport, TestFailure};
+use crate::jenkins::client::{HistoryDetail, HistoryWindow, TestReportDetail};
+use crate::jenkins::models::{BuildPermalink, BuildTestReport, TestCaseSummary, TestFailure};
 use crate::output::{emit_json_success, write_stdout};
-use crate::session::OutputMode;
+use crate::session::{OutputMode, Session};
 use crate::targets::{ResolvedTarget, resolve_build_selector};
 
-#[derive(Debug, Serialize)]
+const PREVIOUS_BUILD_SCAN_LIMIT: u64 = 20;
+const PREVIOUS_BUILD_MAX_PAGES: u64 = 10;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 struct JsonTestsBuild {
     #[serde(skip_serializing_if = "Option::is_none")]
     number: Option<i64>,
@@ -34,6 +41,31 @@ struct JsonTestsSummary {
     duration_ms: Option<i64>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TestCaseRef {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    configuration: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    suite: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    class_name: Option<String>,
+    name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    duration_ms: Option<i64>,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TestDiff {
+    previous_build: Option<JsonTestsBuild>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unavailable_reason: Option<String>,
+    newly_failed: Vec<TestCaseRef>,
+    still_failing: Vec<TestCaseRef>,
+    newly_fixed: Vec<TestCaseRef>,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct JsonTests {
@@ -41,19 +73,28 @@ struct JsonTests {
     summary: JsonTestsSummary,
     #[serde(skip_serializing_if = "Option::is_none")]
     failures: Option<Vec<TestFailure>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    slowest: Option<Vec<TestCaseSummary>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    diff: Option<TestDiff>,
     report_url: String,
 }
 
 pub async fn run(ctx: &Context, global: &GlobalArgs, args: &TestsArgs) -> Result<(), CliError> {
     let session = open_session(ctx, global, "tests")?;
+    let slowest_limit = parse_slowest(args.slowest)?;
     let selector = build_selector(
         &args.job,
         args.build.build.as_deref(),
         args.build_url.build_url.as_deref(),
         None,
     )?;
+    let detail = TestReportDetail {
+        include_failures: args.failed,
+        include_cases: args.diff || slowest_limit.is_some(),
+    };
     let target = resolve_build_selector(&session, &selector, !session.interactive()).await?;
-    let report = match target {
+    let (job_url, report) = match target {
         ResolvedTarget::Job(job_target) => {
             let Some(completed) = session
                 .client
@@ -69,12 +110,12 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &TestsArgs) -> Result
                     ],
                 ));
             };
-            if completed.result.is_some() {
+            let report = if completed.result.is_some() {
                 session
                     .client
                     .get_test_report(
                         &completed.build_url,
-                        args.failed,
+                        detail,
                         Some(completed.build_number),
                         completed.result,
                     )
@@ -84,7 +125,7 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &TestsArgs) -> Result
                     session.client.get_build_log_status(&completed.build_url),
                     session.client.get_test_report(
                         &completed.build_url,
-                        args.failed,
+                        detail,
                         Some(completed.build_number),
                         None,
                     ),
@@ -94,9 +135,11 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &TestsArgs) -> Result
                 report.build_number = status.build_number.or(report.build_number);
                 report.build_result = status.result.or(report.build_result);
                 report
-            }
+            };
+            (job_target.job_url, report)
         }
         ResolvedTarget::Build {
+            job_url,
             build_url,
             build_number,
             ..
@@ -106,13 +149,13 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &TestsArgs) -> Result
                 session.client.get_build_log_status(&build_url),
                 session
                     .client
-                    .get_test_report(&build_url, args.failed, number, None),
+                    .get_test_report(&build_url, detail, number, None),
             );
             let status = status?;
             let mut report = report?;
             report.build_number = status.build_number.or(number);
             report.build_result = status.result;
-            report
+            (job_url, report)
         }
         ResolvedTarget::Queue { .. } => {
             return Err(CliError::usage(
@@ -121,15 +164,252 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &TestsArgs) -> Result
             ));
         }
     };
-    if session.mode == OutputMode::Json {
-        emit_json_success("tests", &json_tests(report));
+
+    let slowest = slowest_limit.map(|limit| select_slowest(report.cases.as_deref(), limit));
+    let diff = if args.diff {
+        Some(compute_previous_diff(&session, &job_url, &report).await?)
     } else {
-        write_stdout(&render_test_report(&report));
+        None
+    };
+
+    if session.mode == OutputMode::Json {
+        emit_json_success("tests", &json_tests(report, slowest, diff));
+    } else {
+        write_stdout(&render_test_report(
+            &report,
+            slowest.as_deref(),
+            diff.as_ref(),
+        ));
     }
     Ok(())
 }
 
-fn json_tests(report: BuildTestReport) -> JsonTests {
+fn parse_slowest(value: Option<f64>) -> Result<Option<usize>, CliError> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    if value.fract() != 0.0 || value <= 0.0 || value > 9_007_199_254_740_991.0 {
+        return Err(CliError::usage(
+            "Invalid --slowest value.",
+            vec!["Provide a positive integer, for example --slowest 10.".to_string()],
+        ));
+    }
+    Ok(Some(value as usize))
+}
+
+fn select_slowest(cases: Option<&[TestCaseSummary]>, limit: usize) -> Vec<TestCaseSummary> {
+    let mut ranked: Vec<TestCaseSummary> = cases
+        .unwrap_or_default()
+        .iter()
+        .filter(|c| c.duration_ms.is_some())
+        .cloned()
+        .collect();
+    ranked.sort_by(|l, r| {
+        r.duration_ms
+            .cmp(&l.duration_ms)
+            .then_with(|| l.configuration.cmp(&r.configuration))
+            .then_with(|| l.suite.cmp(&r.suite))
+            .then_with(|| l.class_name.cmp(&r.class_name))
+            .then_with(|| l.name.cmp(&r.name))
+    });
+    ranked.truncate(limit);
+    ranked
+}
+
+async fn compute_previous_diff(
+    session: &Session,
+    job_url: &str,
+    current: &BuildTestReport,
+) -> Result<TestDiff, CliError> {
+    let Some(current_number) = current.build_number.filter(|&n| n > 1) else {
+        return Ok(unavailable_diff("No previous build exists."));
+    };
+    let Some((prev_url, prev_number, prev_result)) =
+        find_previous_completed_build(session, job_url, current_number).await?
+    else {
+        return Ok(unavailable_diff("No previous completed build exists."));
+    };
+    let previous = match session
+        .client
+        .get_test_report(
+            &prev_url,
+            TestReportDetail {
+                include_failures: false,
+                include_cases: true,
+            },
+            Some(prev_number),
+            prev_result.clone(),
+        )
+        .await
+    {
+        Ok(report) => report,
+        Err(err) if err.code == ErrorCode::TestReportNotFound => {
+            return Ok(TestDiff {
+                previous_build: Some(JsonTestsBuild {
+                    number: Some(prev_number),
+                    url: prev_url,
+                    result: prev_result,
+                }),
+                unavailable_reason: Some(format!(
+                    "Previous build #{prev_number} published no test report."
+                )),
+                newly_failed: Vec::new(),
+                still_failing: Vec::new(),
+                newly_fixed: Vec::new(),
+            });
+        }
+        Err(err) => return Err(err),
+    };
+    Ok(diff_test_cases(
+        JsonTestsBuild {
+            number: previous.build_number,
+            url: previous.build_url,
+            result: previous.build_result,
+        },
+        current.cases.as_deref().unwrap_or_default(),
+        previous.cases.as_deref().unwrap_or_default(),
+    ))
+}
+
+async fn find_previous_completed_build(
+    session: &Session,
+    job_url: &str,
+    current_number: i64,
+) -> Result<Option<(String, i64, Option<String>)>, CliError> {
+    for page_index in 0..PREVIOUS_BUILD_MAX_PAGES {
+        let history = session
+            .client
+            .list_build_history(
+                job_url,
+                HistoryWindow {
+                    offset: page_index * PREVIOUS_BUILD_SCAN_LIMIT,
+                    limit: PREVIOUS_BUILD_SCAN_LIMIT,
+                },
+                HistoryDetail {
+                    stages: false,
+                    change_limit: None,
+                },
+            )
+            .await?;
+        if let Some(prev) = history
+            .builds
+            .iter()
+            .find(|b| !b.building && b.build_number.is_some_and(|n| n > 0 && n < current_number))
+            && let (Some(url), Some(number)) = (prev.build_url.clone(), prev.build_number)
+        {
+            return Ok(Some((url, number, prev.result.clone())));
+        }
+        if !history.has_next || history.builds.is_empty() {
+            break;
+        }
+    }
+    let fallback_number = current_number - 1;
+    let fallback_url = format!("{}/{fallback_number}/", job_url.trim_end_matches('/'));
+    match session.client.get_build_log_status(&fallback_url).await {
+        Ok(status) if !status.building => Ok(Some((fallback_url, fallback_number, status.result))),
+        Ok(_) => Ok(None),
+        Err(err) if err.code == ErrorCode::BuildNotFound => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+fn unavailable_diff(reason: &str) -> TestDiff {
+    TestDiff {
+        previous_build: None,
+        unavailable_reason: Some(reason.to_string()),
+        newly_failed: Vec::new(),
+        still_failing: Vec::new(),
+        newly_fixed: Vec::new(),
+    }
+}
+
+fn case_key(case: &TestCaseSummary) -> (&str, &str, &str, &str) {
+    (
+        case.configuration.as_deref().unwrap_or(""),
+        case.suite.as_deref().unwrap_or(""),
+        case.class_name.as_deref().unwrap_or(""),
+        case.name.as_str(),
+    )
+}
+
+fn is_case_failed(case: &TestCaseSummary) -> bool {
+    case.status
+        .as_deref()
+        .is_some_and(|s| s.eq_ignore_ascii_case("FAILED") || s.eq_ignore_ascii_case("REGRESSION"))
+}
+
+fn is_case_passed(case: &TestCaseSummary) -> bool {
+    case.status
+        .as_deref()
+        .is_some_and(|s| s.eq_ignore_ascii_case("PASSED") || s.eq_ignore_ascii_case("FIXED"))
+}
+
+fn case_ref(case: &TestCaseSummary) -> TestCaseRef {
+    TestCaseRef {
+        configuration: case.configuration.clone(),
+        suite: case.suite.clone(),
+        class_name: case.class_name.clone(),
+        name: case.name.clone(),
+        duration_ms: case.duration_ms,
+    }
+}
+
+fn diff_test_cases(
+    previous_build: JsonTestsBuild,
+    current_cases: &[TestCaseSummary],
+    previous_cases: &[TestCaseSummary],
+) -> TestDiff {
+    let prev_failed: HashSet<(&str, &str, &str, &str)> = previous_cases
+        .iter()
+        .filter(|c| is_case_failed(c))
+        .map(case_key)
+        .collect();
+    let mut cur_passed: HashMap<(&str, &str, &str, &str), &TestCaseSummary> = HashMap::new();
+    for case in current_cases.iter().filter(|c| is_case_passed(c)) {
+        cur_passed.entry(case_key(case)).or_insert(case);
+    }
+
+    let mut newly_failed = Vec::new();
+    let mut still_failing = Vec::new();
+    let mut seen_current_failed = HashSet::new();
+    for case in current_cases.iter().filter(|c| is_case_failed(c)) {
+        let key = case_key(case);
+        if !seen_current_failed.insert(key) {
+            continue;
+        }
+        if prev_failed.contains(&key) {
+            still_failing.push(case_ref(case));
+        } else {
+            newly_failed.push(case_ref(case));
+        }
+    }
+
+    let mut newly_fixed = Vec::new();
+    let mut seen_fixed = HashSet::new();
+    for case in previous_cases.iter().filter(|c| is_case_failed(c)) {
+        let key = case_key(case);
+        if !seen_current_failed.contains(&key)
+            && let Some(passed_now) = cur_passed.get(&key)
+            && seen_fixed.insert(key)
+        {
+            newly_fixed.push(case_ref(passed_now));
+        }
+    }
+
+    TestDiff {
+        previous_build: Some(previous_build),
+        unavailable_reason: None,
+        newly_failed,
+        still_failing,
+        newly_fixed,
+    }
+}
+
+fn json_tests(
+    report: BuildTestReport,
+    slowest: Option<Vec<TestCaseSummary>>,
+    diff: Option<TestDiff>,
+) -> JsonTests {
     JsonTests {
         build: JsonTestsBuild {
             number: report.build_number,
@@ -144,11 +424,31 @@ fn json_tests(report: BuildTestReport) -> JsonTests {
             duration_ms: report.duration_ms,
         },
         failures: report.failures,
+        slowest,
+        diff,
         report_url: report.report_url,
     }
 }
 
-fn render_test_report(report: &BuildTestReport) -> String {
+fn case_identity(
+    configuration: Option<&str>,
+    suite: Option<&str>,
+    class_name: Option<&str>,
+    name: &str,
+) -> String {
+    [configuration, suite, class_name, Some(name)]
+        .into_iter()
+        .flatten()
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join(" > ")
+}
+
+fn render_test_report(
+    report: &BuildTestReport,
+    slowest: Option<&[TestCaseSummary]>,
+    diff: Option<&TestDiff>,
+) -> String {
     let build = report
         .build_number
         .filter(|&n| n != 0)
@@ -169,6 +469,14 @@ fn render_test_report(report: &BuildTestReport) -> String {
         lines.push(format!("Duration: {}", format_duration(duration)));
     }
     lines.push(format!("Report: {}", report.report_url));
+    if let Some(diff) = diff {
+        lines.push(String::new());
+        lines.extend(render_diff(diff));
+    }
+    if let Some(slowest) = slowest {
+        lines.push(String::new());
+        lines.extend(render_slowest(slowest));
+    }
     if let Some(failures) = &report.failures {
         lines.push(String::new());
         if failures.is_empty() {
@@ -182,17 +490,75 @@ fn render_test_report(report: &BuildTestReport) -> String {
     format!("{}\n", lines.join("\n"))
 }
 
+fn render_diff(diff: &TestDiff) -> Vec<String> {
+    if let Some(reason) = diff.unavailable_reason.as_deref() {
+        return vec![format!("Diff: unavailable ({reason})")];
+    }
+    let prev = diff
+        .previous_build
+        .as_ref()
+        .and_then(|b| b.number)
+        .map_or_else(|| "previous build".to_string(), |n| format!("#{n}"));
+    let mut lines = vec![format!(
+        "Diff vs {prev}: {} newly failed | {} still failing | {} newly fixed",
+        diff.newly_failed.len(),
+        diff.still_failing.len(),
+        diff.newly_fixed.len()
+    )];
+    for (heading, items) in [
+        ("Newly failed:", &diff.newly_failed),
+        ("Still failing:", &diff.still_failing),
+        ("Newly fixed:", &diff.newly_fixed),
+    ] {
+        if items.is_empty() {
+            continue;
+        }
+        lines.push(heading.to_string());
+        for item in items {
+            let id = case_identity(
+                item.configuration.as_deref(),
+                item.suite.as_deref(),
+                item.class_name.as_deref(),
+                &item.name,
+            );
+            lines.push(format!("  - {id}"));
+        }
+    }
+    lines
+}
+
+fn render_slowest(cases: &[TestCaseSummary]) -> Vec<String> {
+    if cases.is_empty() {
+        return vec!["Slowest tests: no timed test cases.".to_string()];
+    }
+    let mut lines = vec![format!("Slowest tests (top {}):", cases.len())];
+    for (index, case) in cases.iter().enumerate() {
+        let id = case_identity(
+            case.configuration.as_deref(),
+            case.suite.as_deref(),
+            case.class_name.as_deref(),
+            &case.name,
+        );
+        let duration = case
+            .duration_ms
+            .map_or_else(|| "-".to_string(), format_duration);
+        let status = case
+            .status
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map_or_else(String::new, |s| format!(", {s}"));
+        lines.push(format!("  {}. {id} ({duration}{status})", index + 1));
+    }
+    lines
+}
+
 fn render_failure(failure: &TestFailure, index: usize) -> Vec<String> {
-    let identity = [
+    let identity = case_identity(
+        None,
         failure.suite.as_deref(),
         failure.class_name.as_deref(),
-        Some(failure.name.as_str()),
-    ]
-    .into_iter()
-    .flatten()
-    .filter(|p| !p.is_empty())
-    .collect::<Vec<_>>()
-    .join(" > ");
+        &failure.name,
+    );
     let duration = failure
         .duration_ms
         .map_or_else(String::new, |d| format!(" ({})", format_duration(d)));
@@ -205,4 +571,110 @@ fn render_failure(failure: &TestFailure, index: usize) -> Vec<String> {
     }
     lines.push(String::new());
     lines
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+
+    fn case(name: &str, status: &str, duration_ms: Option<i64>) -> TestCaseSummary {
+        TestCaseSummary {
+            configuration: None,
+            suite: Some("checkout".to_string()),
+            class_name: Some("CartTest".to_string()),
+            name: name.to_string(),
+            duration_ms,
+            status: Some(status.to_string()),
+        }
+    }
+
+    #[test]
+    fn diff_classifies_newly_failed_still_failing_and_newly_fixed() {
+        let previous = vec![
+            case("stays broken", "FAILED", Some(10)),
+            case("gets fixed", "REGRESSION", Some(20)),
+            case("was green", "PASSED", Some(30)),
+        ];
+        let current = vec![
+            case("stays broken", "FAILED", Some(12)),
+            case("gets fixed", "FIXED", Some(18)),
+            case("was green", "REGRESSION", Some(35)),
+            case("brand new fail", "FAILED", Some(5)),
+        ];
+        let diff = diff_test_cases(
+            JsonTestsBuild {
+                number: Some(1),
+                url: "https://ci/job/app/1/".to_string(),
+                result: Some("UNSTABLE".to_string()),
+            },
+            &current,
+            &previous,
+        );
+        fn names(v: &[TestCaseRef]) -> Vec<&str> {
+            v.iter().map(|c| c.name.as_str()).collect()
+        }
+        assert_eq!(names(&diff.newly_failed), ["was green", "brand new fail"]);
+        assert_eq!(names(&diff.still_failing), ["stays broken"]);
+        assert_eq!(names(&diff.newly_fixed), ["gets fixed"]);
+        assert_eq!(diff.newly_fixed[0].duration_ms, Some(18));
+    }
+
+    #[test]
+    fn diff_never_marks_duplicate_key_both_still_failing_and_newly_fixed() {
+        let previous = vec![
+            case("flaky", "FAILED", Some(10)),
+            case("flaky", "PASSED", Some(11)),
+        ];
+        let current = vec![
+            case("flaky", "FAILED", Some(12)),
+            case("flaky", "PASSED", Some(13)),
+        ];
+        let diff = diff_test_cases(
+            JsonTestsBuild {
+                number: Some(1),
+                url: "https://ci/job/app/1/".to_string(),
+                result: Some("UNSTABLE".to_string()),
+            },
+            &current,
+            &previous,
+        );
+        assert_eq!(diff.still_failing.len(), 1);
+        assert!(diff.newly_fixed.is_empty());
+
+        // Distinct Matrix configurations stay independent.
+        let mut mac_prev = case("cross", "FAILED", Some(10));
+        mac_prev.configuration = Some("os=mac".to_string());
+        let mut linux_cur = case("cross", "PASSED", Some(9));
+        linux_cur.configuration = Some("os=linux".to_string());
+        let mut mac_cur = case("cross", "FAILED", Some(14));
+        mac_cur.configuration = Some("os=mac".to_string());
+        let matrix_diff = diff_test_cases(
+            JsonTestsBuild {
+                number: Some(1),
+                url: "https://ci/job/app/1/".to_string(),
+                result: Some("UNSTABLE".to_string()),
+            },
+            &[linux_cur, mac_cur],
+            &[mac_prev],
+        );
+        assert_eq!(matrix_diff.still_failing.len(), 1);
+        assert_eq!(
+            matrix_diff.still_failing[0].configuration.as_deref(),
+            Some("os=mac")
+        );
+        assert!(matrix_diff.newly_fixed.is_empty());
+    }
+
+    #[test]
+    fn slowest_orders_descending_by_duration_and_skips_untimed() {
+        let cases = vec![
+            case("fast", "PASSED", Some(50)),
+            case("untimed", "PASSED", None),
+            case("slowest", "FAILED", Some(1200)),
+            case("medium", "PASSED", Some(400)),
+        ];
+        let top = select_slowest(Some(&cases), 2);
+        let names: Vec<&str> = top.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["slowest", "medium"]);
+    }
 }

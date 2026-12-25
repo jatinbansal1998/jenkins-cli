@@ -36,12 +36,18 @@ or `brew install jatinbansal1998/tap/jenkins-cli`.
 # What ran, did it pass, which stage failed, which commits shipped
 jenkins-cli history --job api --limit 10 --json
 
-# Why did the last build fail
-jenkins-cli logs --job api --failed --plain
-jenkins-cli tests --job api --failed --json
+# Why did the last build fail (diff against previous build, plus top 5 slowest)
+jenkins-cli logs --job api --failed --plain --max-bytes 64KB
+jenkins-cli tests --job api --failed --diff --slowest 5 --json
+
+# Download build artifacts with a structured JSON receipt
+jenkins-cli artifacts --job api --download --dest ./out --json
 
 # Search a log without reading all of it
-jenkins-cli logs --job api --build 42 --grep 'ERROR|Exception' --context 3 --plain
+jenkins-cli logs --job api --build 42 --grep 'ERROR|Exception' --context 3 --plain --max-lines 200
+
+# Resolve or open a build's Jenkins page, console log, or test report
+jenkins-cli open --job api --build 42 --logs --json
 
 # Trigger a build and wait for the result (exit code follows the build result;
 # add --stop-on-input to exit 10 when a Pipeline pauses at an input gate)

@@ -32,14 +32,14 @@ Examples:
   $0 auth logout --all --non-interactive
       Remove all locally stored credentials.
 
-Job selection (build, status, history, wait, logs, tests, artifacts, cancel, annotate, replay, input, job params, job config):
+Job selection (build, status, history, wait, logs, tests, artifacts, cancel, annotate, open, replay, input, job params, job config):
   [job-name]        Fuzzy match on job name or description (positional form)
   --job <text>      Fuzzy match on job name or description (uses the local job cache)
   --job-url <url>   Exact Jenkins job URL (skips the cache and search)
   The positional form and --job are equivalent; if both are passed, they must match.
   With no job argument or flag, an interactive job picker opens (requires a TTY).
 
-Exact build selection (build --rerun/--from-stage, status, wait, logs, tests, artifacts, cancel, annotate, replay, input):
+Exact build selection (build --rerun/--from-stage, status, wait, logs, tests, artifacts, cancel, annotate, open, replay, input):
   --build <n|alias> Positive build number, or one of lastSuccessful, lastStable,
                     lastFailed, lastCompleted; requires --job or --job-url
   --build-url <url> Complete numeric Jenkins build URL; cannot be combined with
@@ -53,7 +53,7 @@ Scripting and AI agents:
   Pass --non-interactive to disable every prompt and fail fast; --json/--jsonl imply it.
   --json: list, job params, job config --apply, job create, build, status,
           history, wait, tests, artifacts, cancel, annotate, queue, nodes,
-          replay, lint, input list/approve/abort,
+          open, replay, lint, input list/approve/abort,
           auth status/list/current, update --check, and help.
   --jsonl: logs.
   Output lines are prefixed OK: (success), ERROR: (failure), HINT: (guidance).
@@ -165,6 +165,8 @@ Command-specific options:
     --no-timestamps   Strip leading bracketed timestamps
     --grep <regex>    Show lines matching a JavaScript regular expression
     --context <n>     Show N lines around each --grep match
+    --max-bytes <n>   Stop emitting after N bytes (e.g. 65536, 64KB, 1MB)
+    --max-lines <n>   Stop emitting after N lines
     --jsonl           Stream one compact JSON event per line (raw text only;
                       not combinable with --plain/--no-timestamps/--grep)
 
@@ -175,6 +177,8 @@ Command-specific options:
     --build <n|alias> Build number or alias such as lastSuccessful (with --job/--job-url)
     --build-url <url> Full Jenkins build URL
     --failed          Show failing cases, messages, and stack traces
+    --diff            Compare test outcomes against the previous completed build
+    --slowest <n>     Show the N slowest test cases
     --json            Output a single JSON document (implies non-interactive)
 
   artifacts:
@@ -187,7 +191,7 @@ Command-specific options:
     --dest <dir>      Destination directory for downloads [default: cwd]
     --artifact <path> Only this relativePath (repeatable; implies --download)
     --force           Overwrite existing files [default: false]
-    --json            List artifacts as one JSON document
+    --json            Output listing or download summary as one JSON document
 
   cancel:
     [job-name]        Job name or description
@@ -219,6 +223,16 @@ Command-specific options:
   nodes:
     --offline-only  Show only offline nodes [default: false]
     --json          Output normalized nodes and executor summary
+
+  open:
+    [job-name]        Job name or description
+    --job <text>      Job name or description
+    --job-url <url>   Full Jenkins job URL
+    --build <n|alias> Build number or alias such as lastSuccessful (with --job/--job-url)
+    --build-url <url> Full Jenkins build URL
+    --logs            Open the build's console log page
+    --tests           Open the build's test report page
+    --json            Return the resolved URL without opening a browser
 
   replay:
     [job-name]        Job name or description
@@ -314,8 +328,8 @@ Command-specific options:
     annotate, job create, job config --apply, rerun last build, replay, input
     approve/abort, and the same actions reached from list/build/status/history
     menus. Everything that only reads (list, job params, job config, status,
-    wait, logs, tests, history, queue, nodes, artifacts, replay --print-script,
-    lint, input list, auth) still works. A direct --url pointing
+    wait, logs, tests, history, queue, nodes, open, artifacts,
+    replay --print-script, lint, input list, auth) still works. A direct --url pointing
     at a read-only profile's controller is read-only too. Blocked runs exit
     non-zero; with --json they emit one document with code PROFILE_PROTECTED.
 

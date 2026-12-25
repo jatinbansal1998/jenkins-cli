@@ -14,6 +14,7 @@ pub mod lint;
 pub mod list;
 pub mod logs;
 pub mod nodes;
+pub mod open;
 pub mod params;
 pub mod queue;
 pub mod refresh_job_cache;

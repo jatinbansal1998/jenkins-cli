@@ -339,7 +339,13 @@ pub(crate) struct ApiChildTestResult {
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
+pub(crate) struct ApiChildBuild {
+    pub url: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
 pub(crate) struct ApiChildTestReport {
+    pub child: Option<ApiChildBuild>,
     pub result: Option<ApiChildTestResult>,
 }
 
@@ -717,6 +723,17 @@ model_struct! {
     }
 }
 
+model_struct! {
+    pub struct TestCaseSummary {
+        @opt configuration: String,
+        @opt suite: String,
+        @opt class_name: String,
+        name: String,
+        @opt duration_ms: i64,
+        @opt status: String,
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuildTestReport {
     pub build_number: Option<i64>,
@@ -729,6 +746,7 @@ pub struct BuildTestReport {
     pub duration_ms: Option<i64>,
     pub report_url: String,
     pub failures: Option<Vec<TestFailure>>,
+    pub cases: Option<Vec<TestCaseSummary>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

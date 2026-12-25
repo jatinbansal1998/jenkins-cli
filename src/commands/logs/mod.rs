@@ -86,6 +86,8 @@ struct Effective {
     no_timestamps: bool,
     grep: Option<GrepMatcher>,
     context: usize,
+    max_bytes: Option<u64>,
+    max_lines: Option<usize>,
 }
 
 struct ResolvedLogTarget {
@@ -138,7 +140,9 @@ pub async fn run_with(ctx: &Context, session: &Session, args: &LogsArgs) -> Resu
             || effective.pipeline.is_some()
             || effective.plain
             || effective.no_timestamps
-            || effective.grep.is_some();
+            || effective.grep.is_some()
+            || effective.max_bytes.is_some()
+            || effective.max_lines.is_some();
         if !explicit && !choose_log_view(session, &build_url, &mut effective).await? {
             return Ok(0);
         }
@@ -318,6 +322,8 @@ fn validate_options(ctx: &Context, args: &LogsArgs, jsonl: bool) -> Result<Effec
         }
         Some(c) => c as usize,
     };
+    let max_bytes = args.max_bytes.as_deref().map(parse_max_bytes).transpose()?;
+    let max_lines = args.max_lines.map(parse_max_lines).transpose()?;
     Ok(Effective {
         follow: args.follow.unwrap_or(ctx.stdout_is_tty),
         tail,
@@ -332,7 +338,52 @@ fn validate_options(ctx: &Context, args: &LogsArgs, jsonl: bool) -> Result<Effec
         no_timestamps,
         grep,
         context,
+        max_bytes,
+        max_lines,
     })
+}
+
+fn parse_max_bytes(raw: &str) -> Result<u64, CliError> {
+    let invalid = || {
+        CliError::usage(
+            "Invalid --max-bytes value.",
+            "Use a positive byte budget such as 4096, 64KB, or 1MB.",
+        )
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(invalid());
+    }
+    let split = trimmed
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(trimmed.len());
+    let (digits, unit) = trimmed.split_at_checked(split).ok_or_else(invalid)?;
+    if digits.is_empty() {
+        return Err(invalid());
+    }
+    let amount: u64 = digits.parse().map_err(|_| invalid())?;
+    let multiplier: u64 = match unit.trim().to_ascii_uppercase().as_str() {
+        "" | "B" => 1,
+        "K" | "KB" | "KIB" => 1024,
+        "M" | "MB" | "MIB" => 1024 * 1024,
+        "G" | "GB" | "GIB" => 1024 * 1024 * 1024,
+        _ => return Err(invalid()),
+    };
+    let total = amount.checked_mul(multiplier).ok_or_else(invalid)?;
+    if total == 0 {
+        return Err(invalid());
+    }
+    Ok(total)
+}
+
+fn parse_max_lines(value: f64) -> Result<usize, CliError> {
+    if value.fract() != 0.0 || value <= 0.0 || value > 9_007_199_254_740_991.0 {
+        return Err(CliError::usage(
+            "Invalid --max-lines value.",
+            "Provide a positive integer, for example --max-lines 200.",
+        ));
+    }
+    Ok(value as usize)
 }
 
 async fn choose_log_view(
@@ -648,6 +699,7 @@ async fn stream_whole_build_logs(
                     more: chunk.has_more,
                     identity: None,
                 });
+                !output.is_truncated()
             })
             .await?;
         if streamed.cancelled {
@@ -658,7 +710,7 @@ async fn stream_whole_build_logs(
     }
 
     let mut outage = JenkinsOutage::new(Some(poll_ms));
-    if effective.follow {
+    if effective.follow && !output.is_truncated() {
         loop {
             if cancel.is_cancelled() {
                 return Ok(true);
@@ -690,6 +742,7 @@ async fn stream_whole_build_logs(
                             identity: None,
                         });
                         offset = next_start;
+                        !output.is_truncated()
                     })
                     .await?;
                 if streamed.cancelled {
@@ -697,6 +750,15 @@ async fn stream_whole_build_logs(
                 }
                 offset = streamed.offset;
                 log_open = streamed.has_more;
+                if output.is_truncated() {
+                    output.complete(
+                        initial.build_url.as_deref().unwrap_or(build_url),
+                        offset,
+                        final_result(&initial),
+                        None,
+                    );
+                    return Ok(Some(false));
+                }
                 Ok(None)
             }
             .await;
@@ -835,6 +897,9 @@ async fn stream_pipeline_logs(
         }
     } else if !effective.follow || !status.building {
         for state in states.values_mut() {
+            if output.is_truncated() {
+                break;
+            }
             if stream_pipeline_source(
                 client,
                 state,
@@ -852,7 +917,7 @@ async fn stream_pipeline_logs(
 
     let mut outage = JenkinsOutage::new(Some(poll_ms));
     let mut caught_up = effective.tail.is_some();
-    while effective.follow && status.building {
+    while effective.follow && status.building && !output.is_truncated() {
         if caught_up {
             if states.values().any(|s| s.source.console_url.is_none()) {
                 return Err(CliError::new(
@@ -872,6 +937,9 @@ async fn stream_pipeline_logs(
                 merge_sources(&mut states, selection.sources);
             }
             for state in states.values_mut() {
+                if output.is_truncated() {
+                    break;
+                }
                 if stream_pipeline_source(client, state, cancel, true, &mut emitted_bytes, output)
                     .await?
                 {
@@ -916,14 +984,15 @@ fn emit_pipeline_text(
     identity: &PipelineLogIdentity,
 ) {
     let start = *emitted_bytes;
-    *emitted_bytes += text.len() as u64;
+    let raw_end = start.saturating_add(text.len() as u64);
     output.chunk(ChunkEvent {
         text,
         offset: start,
-        next_offset: *emitted_bytes,
+        next_offset: raw_end,
         more,
         identity: Some(identity.clone()),
     });
+    *emitted_bytes = raw_end;
 }
 
 /// Returns whether Ctrl-C stopped the read.
@@ -956,6 +1025,7 @@ async fn stream_pipeline_source(
         let next_start = chunk.next_start;
         emit_pipeline_text(output, emitted_bytes, chunk.text, more, &identity);
         resume_offset = next_start;
+        !output.is_truncated()
     })
     .await;
     state.offset = resume_offset;
@@ -1153,6 +1223,7 @@ async fn read_snapshot(
         } else {
             text.push_str(&chunk.text);
         }
+        true
     })
     .await?;
     Ok(Snapshot {
@@ -1170,14 +1241,15 @@ struct ChunkRead {
     cancelled: bool,
 }
 
-/// Reads until Jenkins says the log has no more for now, handing each
-/// non-empty chunk and its start offset to `on_chunk`.
+/// Reads until Jenkins says the log has no more for now (or `on_chunk`
+/// returns `false`), handing each non-empty chunk and its start offset to
+/// `on_chunk`.
 async fn read_available_chunks(
     client: &JenkinsClient,
     source: &LogSource,
     offset: u64,
     cancel: &CancelSignal,
-    on_chunk: &mut dyn FnMut(ConsoleChunk, u64),
+    on_chunk: &mut dyn FnMut(ConsoleChunk, u64) -> bool,
 ) -> Result<ChunkRead, CliError> {
     let mut offset = offset;
     loop {
@@ -1193,11 +1265,13 @@ async fn read_available_chunks(
         let next_start = chunk.next_start;
         let has_more = chunk.has_more;
         let is_empty = chunk.text.is_empty();
-        if !is_empty {
-            on_chunk(chunk, start);
-        }
+        let keep_going = if is_empty {
+            true
+        } else {
+            on_chunk(chunk, start)
+        };
         offset = next_start;
-        if !has_more || (offset <= start && is_empty) {
+        if !keep_going || !has_more || (offset <= start && is_empty) {
             return Ok(ChunkRead {
                 offset,
                 has_more,
@@ -1223,12 +1297,137 @@ struct ChunkEvent {
     identity: Option<PipelineLogIdentity>,
 }
 
+struct OutputBudget {
+    max_bytes: Option<u64>,
+    max_lines: Option<usize>,
+    emitted_bytes: u64,
+    emitted_lines: usize,
+    in_partial_line: bool,
+    ended_with_cr: bool,
+    truncated: bool,
+}
+
+impl OutputBudget {
+    fn new(max_bytes: Option<u64>, max_lines: Option<usize>) -> OutputBudget {
+        OutputBudget {
+            max_bytes,
+            max_lines,
+            emitted_bytes: 0,
+            emitted_lines: 0,
+            in_partial_line: false,
+            ended_with_cr: false,
+            truncated: false,
+        }
+    }
+
+    fn apply(&mut self, text: &str) -> Option<String> {
+        if self.truncated {
+            return None;
+        }
+        if self.max_bytes.is_none() && self.max_lines.is_none() {
+            return Some(text.to_string());
+        }
+        if text.is_empty() {
+            return Some(String::new());
+        }
+        let mut slice = text;
+        let leading_lf_completes_cr = self.ended_with_cr && slice.starts_with('\n');
+        let line_start = usize::from(leading_lf_completes_cr);
+        let continues_partial = !leading_lf_completes_cr && self.in_partial_line;
+
+        if let Some(limit) = self.max_lines {
+            let remaining = limit.saturating_sub(self.emitted_lines);
+            let after_cr_lf = slice.get(line_start..).unwrap_or("");
+            if remaining == 0 && !continues_partial {
+                if leading_lf_completes_cr {
+                    slice = slice.get(..1).unwrap_or("");
+                    if !after_cr_lf.is_empty() {
+                        self.truncated = true;
+                    }
+                } else {
+                    self.truncated = true;
+                    return None;
+                }
+            } else {
+                let mut end = line_start;
+                let mut new_lines = 0usize;
+                let mut hit_limit = false;
+                for (index, line) in iter_log_lines(after_cr_lf).enumerate() {
+                    let is_continuation = continues_partial && index == 0;
+                    if !is_continuation {
+                        if new_lines == remaining {
+                            hit_limit = true;
+                            break;
+                        }
+                        new_lines += 1;
+                    }
+                    end += line.len();
+                }
+                if hit_limit {
+                    slice = slice.get(..end).unwrap_or("");
+                    self.truncated = true;
+                }
+            }
+        }
+        if let Some(limit) = self.max_bytes {
+            let remaining = limit.saturating_sub(self.emitted_bytes);
+            if remaining == 0 {
+                self.truncated = true;
+                return None;
+            }
+            if (slice.len() as u64) > remaining {
+                let cap = usize::try_from(remaining).unwrap_or(usize::MAX);
+                let cut = utf8_floor_boundary(slice, cap);
+                slice = slice.get(..cut).unwrap_or("");
+                self.truncated = true;
+            }
+        }
+        if slice.is_empty() {
+            return None;
+        }
+        let emitted_after_cr_lf = if leading_lf_completes_cr {
+            slice.get(1..).unwrap_or("")
+        } else {
+            slice
+        };
+        let pieces = iter_log_lines(emitted_after_cr_lf).count();
+        let added_lines = if continues_partial {
+            pieces.saturating_sub(1)
+        } else {
+            pieces
+        };
+        self.emitted_bytes += slice.len() as u64;
+        self.emitted_lines += added_lines;
+        self.ended_with_cr = slice.ends_with('\r');
+        self.in_partial_line = !slice.ends_with('\n') && !self.ended_with_cr;
+        Some(slice.to_string())
+    }
+}
+
+fn utf8_floor_boundary(text: &str, max_bytes: usize) -> usize {
+    if max_bytes >= text.len() {
+        return text.len();
+    }
+    let mut cut = 0;
+    for (idx, ch) in text.char_indices() {
+        let end = idx + ch.len_utf8();
+        if end > max_bytes {
+            break;
+        }
+        cut = end;
+    }
+    cut
+}
+
 /// Where log events go: raw text on stdout, or JSONL events. `--plain`,
 /// `--no-timestamps`, `--grep` and console-note stripping rewrite them line
 /// by line first.
 struct LogOutput {
     jsonl: bool,
     filter: Option<LineFilter>,
+    budget: OutputBudget,
+    last_emitted_offset: u64,
+    truncation_hint_emitted: bool,
 }
 
 impl LogOutput {
@@ -1248,16 +1447,50 @@ impl LogOutput {
             after: 0,
             pending: String::new(),
         });
-        LogOutput { jsonl, filter }
+        LogOutput {
+            jsonl,
+            filter,
+            budget: OutputBudget::new(effective.max_bytes, effective.max_lines),
+            last_emitted_offset: 0,
+            truncation_hint_emitted: false,
+        }
+    }
+
+    fn is_truncated(&self) -> bool {
+        self.budget.truncated
+    }
+
+    fn emit(&mut self, event: ChunkEvent) {
+        let original_len = event.text.len();
+        let Some(text) = self.budget.apply(&event.text) else {
+            return;
+        };
+        let next_offset = if text.len() < original_len {
+            event.offset.saturating_add(text.len() as u64)
+        } else {
+            event.next_offset
+        };
+        self.last_emitted_offset = next_offset;
+        let more = event.more || self.budget.truncated;
+        emit_chunk(
+            self.jsonl,
+            &ChunkEvent {
+                text,
+                next_offset,
+                more,
+                ..event
+            },
+        );
     }
 
     fn start(
-        &self,
+        &mut self,
         build_url: &str,
         build_number: Option<i64>,
         offset: u64,
         identity: Option<&PipelineLogIdentity>,
     ) {
+        self.last_emitted_offset = offset;
         if self.jsonl {
             emit_json_log_event(&JsonLogEvent::Start {
                 build_url: build_url.to_string(),
@@ -1269,12 +1502,15 @@ impl LogOutput {
     }
 
     fn chunk(&mut self, event: ChunkEvent) {
+        if self.budget.truncated {
+            return;
+        }
         let event = match &mut self.filter {
             Some(filter) => filter.chunk(event),
             None => Some(event),
         };
         if let Some(event) = event {
-            emit_chunk(self.jsonl, &event);
+            self.emit(event);
         }
     }
 
@@ -1283,6 +1519,9 @@ impl LogOutput {
     /// counts the lines printed; such filters never reach JSONL, so the
     /// event's offsets do not matter there.
     fn chunk_tail(&mut self, event: ChunkEvent, count: usize) {
+        if self.budget.truncated {
+            return;
+        }
         let Some(filter) = self.filter.as_mut().filter(|filter| filter.drops_lines()) else {
             let tailed = tail_log_lines(&event.text, count);
             self.chunk(ChunkEvent {
@@ -1295,13 +1534,10 @@ impl LogOutput {
         let text = filter.filter_all(event.clone());
         let tailed = tail_log_lines(&text, count);
         if !tailed.text.is_empty() {
-            emit_chunk(
-                self.jsonl,
-                &ChunkEvent {
-                    text: tailed.text,
-                    ..event
-                },
-            );
+            self.emit(ChunkEvent {
+                text: tailed.text,
+                ..event
+            });
         }
     }
 
@@ -1320,13 +1556,22 @@ impl LogOutput {
     }
 
     fn flush(&mut self) {
+        if self.budget.truncated {
+            if let Some(filter) = self.filter.as_mut() {
+                let _ = filter.flush();
+            }
+            return;
+        }
         let events = self
             .filter
             .as_mut()
             .map(LineFilter::flush)
             .unwrap_or_default();
         for event in events {
-            emit_chunk(self.jsonl, &event);
+            self.emit(event);
+            if self.budget.truncated {
+                break;
+            }
         }
     }
 
@@ -1338,13 +1583,25 @@ impl LogOutput {
         identity: Option<&PipelineLogIdentity>,
     ) {
         self.flush();
+        let final_offset = if self.budget.truncated {
+            self.last_emitted_offset
+        } else {
+            offset
+        };
         if self.jsonl {
             emit_json_log_event(&JsonLogEvent::Complete {
                 build_url: build_url.to_string(),
-                offset,
+                offset: final_offset,
                 result,
                 stage: identity.map(json_identity),
+                truncated: self.budget.truncated.then_some(true),
             });
+        } else if self.budget.truncated && !self.truncation_hint_emitted {
+            self.truncation_hint_emitted = true;
+            print_hint(&format!(
+                "Output truncated at {} bytes ({} lines); next offset: {final_offset}.",
+                self.budget.emitted_bytes, self.budget.emitted_lines
+            ));
         }
     }
 }
@@ -1800,5 +2057,53 @@ mod tests {
             .unwrap();
         assert_eq!(second.text, "one\r");
         assert_eq!((second.offset, second.next_offset), (0, 4));
+    }
+
+    #[test]
+    fn max_bytes_parses_plain_and_unit_budgets() {
+        assert_eq!(parse_max_bytes("512").unwrap(), 512);
+        assert_eq!(parse_max_bytes("64kb").unwrap(), 65_536);
+        assert_eq!(parse_max_bytes("2M").unwrap(), 2 * 1024 * 1024);
+        assert_eq!(parse_max_bytes("1GB").unwrap(), 1024 * 1024 * 1024);
+        for bad in ["", "0", "-5", "abc", "10TB", "0KB"] {
+            assert!(parse_max_bytes(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn output_budget_truncates_on_utf8_and_line_boundaries() {
+        let mut by_lines = OutputBudget::new(None, Some(2));
+        assert_eq!(by_lines.apply("a\nb\nc\n").as_deref(), Some("a\nb\n"));
+        assert!(by_lines.truncated);
+        assert_eq!(by_lines.apply("d\n"), None);
+
+        // Multi-byte UTF-8 char ('é' is 2 bytes) must not split mid-character.
+        let mut by_bytes = OutputBudget::new(Some(3), None);
+        assert_eq!(by_bytes.apply("aéx").as_deref(), Some("aé"));
+        assert!(by_bytes.truncated);
+        assert_eq!(by_bytes.emitted_bytes, 3);
+    }
+
+    #[test]
+    fn output_budget_counts_split_chunks_and_split_crlf_accurately() {
+        let mut split = OutputBudget::new(None, Some(2));
+        assert_eq!(split.apply("hello ").as_deref(), Some("hello "));
+        assert_eq!(split.emitted_lines, 1);
+        assert_eq!(
+            split.apply("world\nline2\nline3\n").as_deref(),
+            Some("world\nline2\n")
+        );
+        assert_eq!(split.emitted_lines, 2);
+        assert!(split.truncated);
+
+        let mut crlf = OutputBudget::new(None, Some(2));
+        assert_eq!(crlf.apply("line1\r").as_deref(), Some("line1\r"));
+        assert_eq!(crlf.emitted_lines, 1);
+        assert_eq!(
+            crlf.apply("\nline2\r\nline3\n").as_deref(),
+            Some("\nline2\r\n")
+        );
+        assert_eq!(crlf.emitted_lines, 2);
+        assert!(crlf.truncated);
     }
 }

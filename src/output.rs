@@ -197,6 +197,8 @@ pub enum JsonLogEvent {
         result: Option<Option<String>>,
         #[serde(skip_serializing_if = "Option::is_none")]
         stage: Option<JsonLogIdentity>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        truncated: Option<bool>,
     },
     Error {
         error: JsonErrorBody,
@@ -324,6 +326,7 @@ mod tests {
             offset: 3,
             result: Some(None),
             stage: None,
+            truncated: None,
         };
         assert_eq!(
             json_log_event_line(&complete),

@@ -4010,6 +4010,591 @@ describe.skipIf(!integrationEnabled)(
         ]);
       });
     }, 180_000);
+
+    test("diffs tests against the previous build, ranks slowest cases, downloads artifacts as JSON, bounds logs, and resolves open URLs", async () => {
+      await withCliHome(async (home) => {
+        await runCli(home, ["list", "--refresh", "--json"]);
+
+        // 1. `tests --diff` and `tests --slowest <N>` across two builds.
+        const firstRun = await invokeCli(home, [
+          "build",
+          "--job",
+          "cli-test-diff",
+          "--param",
+          "PHASE=first",
+          "--watch",
+          "--json",
+        ]);
+        expect(firstRun.exitCode, firstRun.output).toBe(7); // UNSTABLE
+        const firstBuild = (
+          JSON.parse(firstRun.stdout) as { data: { buildNumber: number } }
+        ).data.buildNumber;
+
+        const secondRun = await invokeCli(home, [
+          "build",
+          "--job",
+          "cli-test-diff",
+          "--param",
+          "PHASE=second",
+          "--watch",
+          "--json",
+        ]);
+        expect(secondRun.exitCode, secondRun.output).toBe(7);
+        const secondBuild = (
+          JSON.parse(secondRun.stdout) as { data: { buildNumber: number } }
+        ).data.buildNumber;
+
+        const diffReport = parseJson<{
+          data: {
+            slowest: Array<{ name: string; durationMs: number }>;
+            diff: {
+              previousBuild: { number: number } | null;
+              newlyFailed: Array<{ name: string }>;
+              stillFailing: Array<{ name: string }>;
+              newlyFixed: Array<{ name: string }>;
+            };
+          };
+        }>(
+          await runCli(home, [
+            "tests",
+            "--job",
+            "cli-test-diff",
+            "--build",
+            String(secondBuild),
+            "--diff",
+            "--slowest",
+            "2",
+            "--json",
+          ]),
+        );
+        expect(diffReport.data.diff.previousBuild?.number).toBe(firstBuild);
+        expect(diffReport.data.diff.newlyFailed.map((c) => c.name)).toEqual([
+          "alpha",
+        ]);
+        expect(diffReport.data.diff.stillFailing.map((c) => c.name)).toEqual([
+          "beta",
+        ]);
+        expect(diffReport.data.diff.newlyFixed.map((c) => c.name)).toEqual([
+          "gamma",
+        ]);
+        expect(
+          diffReport.data.slowest.map((c) => [c.name, c.durationMs]),
+        ).toEqual([
+          ["delta", 1200],
+          ["beta", 500],
+        ]);
+
+        // Text mode renders both diff and slowest sections cleanly.
+        const diffText = await runCli(home, [
+          "tests",
+          "--job",
+          "cli-test-diff",
+          "--build",
+          String(secondBuild),
+          "--diff",
+          "--slowest",
+          "2",
+        ]);
+        expect(diffText.stdout).toContain(
+          `Diff vs #${firstBuild}: 1 newly failed | 1 still failing | 1 newly fixed`,
+        );
+        expect(diffText.stdout).toContain("Slowest tests (top 2):");
+        expect(diffText.stdout).toContain("checkout > DiffTest > delta");
+
+        // First build has no previous build, so diff reports unavailable cleanly.
+        if (firstBuild === 1) {
+          const noPrev = parseJson<{
+            data: {
+              diff: {
+                previousBuild: null;
+                unavailableReason?: string;
+              };
+            };
+          }>(
+            await runCli(home, [
+              "tests",
+              "--job",
+              "cli-test-diff",
+              "--build",
+              String(firstBuild),
+              "--diff",
+              "--json",
+            ]),
+          );
+          expect(noPrev.data.diff.previousBuild).toBeNull();
+          expect(noPrev.data.diff.unavailableReason).toContain("No previous");
+        }
+
+        // Previous completed build with NO test report degrades gracefully instead of failing.
+        const noReportRun = await invokeCli(home, [
+          "build",
+          "--job",
+          "cli-test-diff",
+          "--param",
+          "PHASE=none",
+          "--watch",
+          "--json",
+        ]);
+        expect(noReportRun.exitCode, noReportRun.output).toBe(1);
+        const noReportBuild = (
+          JSON.parse(noReportRun.stdout) as { data: { buildNumber: number } }
+        ).data.buildNumber;
+
+        const afterNoReportRun = await invokeCli(home, [
+          "build",
+          "--job",
+          "cli-test-diff",
+          "--param",
+          "PHASE=second",
+          "--watch",
+          "--json",
+        ]);
+        expect(afterNoReportRun.exitCode, afterNoReportRun.output).toBe(7);
+        const afterNoReportBuild = (
+          JSON.parse(afterNoReportRun.stdout) as {
+            data: { buildNumber: number };
+          }
+        ).data.buildNumber;
+
+        const missingPrevReport = parseJson<{
+          data: {
+            diff: {
+              previousBuild: { number: number } | null;
+              unavailableReason?: string;
+            };
+          };
+        }>(
+          await runCli(home, [
+            "tests",
+            "--job",
+            "cli-test-diff",
+            "--build",
+            String(afterNoReportBuild),
+            "--diff",
+            "--json",
+          ]),
+        );
+        expect(missingPrevReport.data.diff.previousBuild?.number).toBe(
+          noReportBuild,
+        );
+        expect(missingPrevReport.data.diff.unavailableReason).toContain(
+          "published no test report",
+        );
+
+        // Matrix childReports support for --slowest.
+        const matrixRun = await invokeCli(home, [
+          "build",
+          "--job",
+          "cli-matrix-test-results",
+          "--without-params",
+          "--watch",
+          "--json",
+        ]);
+        expect(matrixRun.exitCode, matrixRun.output).toBe(7);
+        const matrixSlowest = parseJson<{
+          data: { slowest: Array<{ name: string; durationMs: number }> };
+        }>(
+          await runCli(home, [
+            "tests",
+            "--job",
+            "cli-matrix-test-results",
+            "--slowest",
+            "2",
+            "--json",
+          ]),
+        );
+        expect(
+          matrixSlowest.data.slowest.map((c) => [c.name, c.durationMs]),
+        ).toEqual([
+          ["fails on linux", 200],
+          ["passes on linux", 100],
+        ]);
+
+        // 2. `artifacts --download --json` (fresh download, skip on collision, overwrite with --force).
+        const smokeBuilt = parseJson<{ data: { buildNumber: number } }>(
+          await runCli(home, [
+            "build",
+            "--job",
+            "cli-smoke",
+            "--param",
+            "MESSAGE=artifact-json-check",
+            "--watch",
+            "--json",
+          ]),
+        );
+        const smokeNum = String(smokeBuilt.data.buildNumber);
+        const downloadDir = join(home, "json-artifacts");
+
+        const downloaded = parseJson<{
+          data: {
+            dest: string;
+            downloaded: Array<{
+              relativePath: string;
+              path: string;
+              bytes: number;
+            }>;
+            skipped: Array<{ relativePath: string; reason: string }>;
+          };
+        }>(
+          await runCli(home, [
+            "artifacts",
+            "--job",
+            "cli-smoke",
+            "--build",
+            smokeNum,
+            "--download",
+            "--dest",
+            downloadDir,
+            "--json",
+          ]),
+        );
+        expect(downloaded.data.dest).toBe(downloadDir);
+        expect(
+          downloaded.data.downloaded.map((a) => a.relativePath).toSorted(),
+        ).toEqual(["artifact.txt", "reports/values.txt"]);
+        expect(downloaded.data.skipped).toEqual([]);
+        expect(
+          await Bun.file(join(downloadDir, "artifact.txt")).text(),
+        ).toContain("root-artifact");
+
+        const skipped = parseJson<{
+          data: {
+            downloaded: unknown[];
+            skipped: Array<{ relativePath: string; reason: string }>;
+          };
+        }>(
+          await runCli(home, [
+            "artifacts",
+            "--job",
+            "cli-smoke",
+            "--build",
+            smokeNum,
+            "--download",
+            "--dest",
+            downloadDir,
+            "--json",
+          ]),
+        );
+        expect(skipped.data.downloaded).toEqual([]);
+        expect(skipped.data.skipped.map((a) => a.reason)).toEqual([
+          "exists",
+          "exists",
+        ]);
+
+        const forcedDownload = parseJson<{
+          data: { downloaded: unknown[]; skipped: unknown[] };
+        }>(
+          await runCli(home, [
+            "artifacts",
+            "--job",
+            "cli-smoke",
+            "--build",
+            smokeNum,
+            "--download",
+            "--dest",
+            downloadDir,
+            "--force",
+            "--json",
+          ]),
+        );
+        expect(forcedDownload.data.downloaded.length).toBe(2);
+        expect(forcedDownload.data.skipped).toEqual([]);
+
+        // --artifact implies --download with --json; unknown artifact fails with exit 4.
+        const singleDir = join(home, "single-artifact");
+        const singleDownload = parseJson<{
+          data: { downloaded: Array<{ relativePath: string }> };
+        }>(
+          await runCli(home, [
+            "artifacts",
+            "--job",
+            "cli-smoke",
+            "--build",
+            smokeNum,
+            "--artifact",
+            "artifact.txt",
+            "--dest",
+            singleDir,
+            "--json",
+          ]),
+        );
+        expect(
+          singleDownload.data.downloaded.map((a) => a.relativePath),
+        ).toEqual(["artifact.txt"]);
+
+        const missingArtifact = await runCliExpectFailure(home, [
+          "artifacts",
+          "--job",
+          "cli-smoke",
+          "--build",
+          smokeNum,
+          "--artifact",
+          "does-not-exist.bin",
+          "--json",
+        ]);
+        expect(missingArtifact.exitCode).toBe(4);
+        expect(
+          (JSON.parse(missingArtifact.stdout) as { error: { code: string } })
+            .error.code,
+        ).toBe("ARTIFACT_NOT_FOUND");
+
+        // 3. `logs --max-lines` and `logs --max-bytes` (text + JSONL).
+        const logBuild = parseJson<{ data: { buildNumber: number } }>(
+          await runCli(home, [
+            "build",
+            "--job",
+            "cli-pipeline-logs",
+            "--without-params",
+            "--watch",
+            "--json",
+          ]),
+        );
+        const logNum = String(logBuild.data.buildNumber);
+        const boundedLines = await runCli(home, [
+          "logs",
+          "--job",
+          "cli-pipeline-logs",
+          "--build",
+          logNum,
+          "--no-follow",
+          "--plain",
+          "--max-lines",
+          "3",
+        ]);
+        expect(splitLogLines(boundedLines.stdout).length).toBe(3);
+        expect(boundedLines.stderr).toContain("HINT: Output truncated at ");
+
+        const boundedJsonl = await runCli(home, [
+          "logs",
+          "--job",
+          "cli-pipeline-logs",
+          "--build",
+          logNum,
+          "--no-follow",
+          "--max-bytes",
+          "120",
+          "--jsonl",
+        ]);
+        const events = boundedJsonl.stdout
+          .trim()
+          .split("\n")
+          .map(
+            (line) =>
+              JSON.parse(line) as {
+                type: string;
+                text?: string;
+                offset?: number;
+                nextOffset?: number;
+                truncated?: boolean;
+              },
+          );
+        const chunks = events.filter((e) => e.type === "chunk");
+        const chunkBytes = chunks.reduce(
+          (sum, e) => sum + Buffer.byteLength(e.text ?? "", "utf8"),
+          0,
+        );
+        expect(chunkBytes).toBeGreaterThan(0);
+        expect(chunkBytes).toBeLessThanOrEqual(120);
+        const complete = events.find((e) => e.type === "complete");
+        expect(complete?.truncated).toBe(true);
+        expect(complete?.offset).toBe(chunks.at(-1)?.nextOffset);
+        expect(complete?.offset).toBeLessThanOrEqual(120);
+
+        // Pipeline stage log budget (`--stage Prepare --max-bytes 60 --jsonl`).
+        const stageBounded = await runCli(home, [
+          "logs",
+          "--job",
+          "cli-pipeline-logs",
+          "--build",
+          logNum,
+          "--stage",
+          "Prepare",
+          "--no-follow",
+          "--max-bytes",
+          "60",
+          "--jsonl",
+        ]);
+        const stageEvents = stageBounded.stdout
+          .trim()
+          .split("\n")
+          .map(
+            (line) =>
+              JSON.parse(line) as {
+                type: string;
+                text?: string;
+                offset?: number;
+                nextOffset?: number;
+                truncated?: boolean;
+              },
+          );
+        const stageChunks = stageEvents.filter((e) => e.type === "chunk");
+        const stageBytes = stageChunks.reduce(
+          (sum, e) => sum + Buffer.byteLength(e.text ?? "", "utf8"),
+          0,
+        );
+        expect(stageBytes).toBeGreaterThan(0);
+        expect(stageBytes).toBeLessThanOrEqual(60);
+        const stageComplete = stageEvents.find((e) => e.type === "complete");
+        expect(stageComplete?.truncated).toBe(true);
+        expect(stageComplete?.offset).toBe(stageChunks.at(-1)?.nextOffset);
+        expect(stageComplete?.offset).toBeLessThanOrEqual(60);
+
+        // Human size suffix (`1KB`) stops early on a 5 MB log instead of downloading it all.
+        const largeBuild = parseJson<{ data: { buildNumber: number } }>(
+          await runCli(home, [
+            "build",
+            "--job",
+            "cli-large-log",
+            "--without-params",
+            "--watch",
+            "--json",
+          ]),
+        );
+        await withCliHome(async (budgetHome) => {
+          const boundedLarge = await runCli(budgetHome, [
+            "logs",
+            "--job-url",
+            `${jenkinsUrl}/job/cli-large-log/`,
+            "--build",
+            String(largeBuild.data.buildNumber),
+            "--no-follow",
+            "--max-bytes",
+            "1KB",
+            "--debug",
+          ]);
+          expect(
+            Buffer.byteLength(boundedLarge.stdout, "utf8"),
+          ).toBeLessThanOrEqual(1024);
+          expect(boundedLarge.stderr).toContain("HINT: Output truncated at ");
+          const urls = await apiRequestUrls(budgetHome);
+          const chunkGets = urls.filter((u) => u.includes("progressiveText"));
+          expect(chunkGets.length).toBeLessThanOrEqual(2);
+        });
+
+        // `--follow --max-lines 2` exits as soon as 2 lines arrive on a 15s running build.
+        let startedFollowJob = false;
+        try {
+          const startedFollow = parseJson<{ data: { queueUrl?: string } }>(
+            await runCli(home, [
+              "build",
+              "--job",
+              "cli-log-follow",
+              "--without-params",
+              "--json",
+            ]),
+          );
+          startedFollowJob = true;
+          expect(startedFollow.data.queueUrl).toBeString();
+          await pollCli(
+            home,
+            ["status", "--job", "cli-log-follow", "--json"],
+            (r) =>
+              r.exitCode === 0 &&
+              (
+                JSON.parse(r.stdout) as {
+                  data: { build?: { building: boolean } };
+                }
+              ).data.build?.building === true,
+            30_000,
+          );
+          const startMs = Date.now();
+          const followedCap = await runCli(home, [
+            "logs",
+            "--job",
+            "cli-log-follow",
+            "--follow",
+            "--poll",
+            "250ms",
+            "--max-lines",
+            "2",
+          ]);
+          expect(Date.now() - startMs).toBeLessThan(10_000);
+          expect(splitLogLines(followedCap.stdout).length).toBe(2);
+          expect(followedCap.stderr).toContain("HINT: Output truncated at ");
+        } finally {
+          if (startedFollowJob) {
+            await invokeCli(home, [
+              "cancel",
+              "--job",
+              "cli-log-follow",
+              "--all",
+              "--json",
+            ]);
+            await invokeCli(home, [
+              "wait",
+              "--job",
+              "cli-log-follow",
+              "--timeout",
+              "30s",
+              "--json",
+            ]);
+          }
+        }
+
+        // 4. `open --json` resolves job, build console, and test report URLs.
+        const openJob = parseJson<{ data: { url: string; opened: boolean } }>(
+          await runCli(home, ["open", "--job", "cli-smoke", "--json"]),
+        );
+        expect(openJob.data).toEqual({
+          url: `${jenkinsUrl}/job/cli-smoke/`,
+          opened: false,
+        });
+
+        const openLogs = parseJson<{ data: { url: string; opened: boolean } }>(
+          await runCli(home, [
+            "open",
+            "--job",
+            "cli-smoke",
+            "--build",
+            smokeNum,
+            "--logs",
+            "--json",
+          ]),
+        );
+        expect(openLogs.data).toEqual({
+          url: `${jenkinsUrl}/job/cli-smoke/${smokeNum}/console`,
+          opened: false,
+        });
+
+        const openTests = parseJson<{ data: { url: string; opened: boolean } }>(
+          await runCli(home, [
+            "open",
+            "--job",
+            "cli-smoke",
+            "--build",
+            smokeNum,
+            "--tests",
+            "--json",
+          ]),
+        );
+        expect(openTests.data).toEqual({
+          url: `${jenkinsUrl}/job/cli-smoke/${smokeNum}/testReport/`,
+          opened: false,
+        });
+
+        // Never-built job opens its job page, while --logs fails cleanly with NO_BUILDS.
+        const openNeverBuilt = parseJson<{
+          data: { url: string; opened: boolean };
+        }>(await runCli(home, ["open", "--job", "cli-never-built", "--json"]));
+        expect(openNeverBuilt.data).toEqual({
+          url: `${jenkinsUrl}/job/cli-never-built/`,
+          opened: false,
+        });
+
+        const openNeverBuiltLogs = await runCliExpectFailure(home, [
+          "open",
+          "--job",
+          "cli-never-built",
+          "--logs",
+          "--json",
+        ]);
+        expect(openNeverBuiltLogs.exitCode).toBe(4);
+        expect(
+          (JSON.parse(openNeverBuiltLogs.stdout) as { error: { code: string } })
+            .error.code,
+        ).toBe("NO_BUILDS");
+      });
+    }, 180_000);
   },
 );
 

@@ -84,6 +84,7 @@ pub const FULL_HELP_COMMANDS: &[&[&str]] = &[
     &["annotate"],
     &["queue"],
     &["nodes"],
+    &["open"],
     &["replay"],
     &["lint"],
     &["input"],

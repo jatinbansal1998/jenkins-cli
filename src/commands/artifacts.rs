@@ -25,6 +25,35 @@ struct JsonArtifacts {
     artifacts: Vec<ArtifactEntry>,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct JsonDownloadedArtifact {
+    file_name: String,
+    relative_path: String,
+    path: String,
+    bytes: u64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct JsonSkippedArtifact {
+    file_name: String,
+    relative_path: String,
+    path: String,
+    reason: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct JsonArtifactDownload {
+    build_url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    build_number: Option<i64>,
+    dest: String,
+    downloaded: Vec<JsonDownloadedArtifact>,
+    skipped: Vec<JsonSkippedArtifact>,
+}
+
 pub async fn run(ctx: &Context, global: &GlobalArgs, args: &ArtifactsArgs) -> Result<(), CliError> {
     let session = open_session(ctx, global, "artifacts")?;
     let requested: Vec<String> = args
@@ -33,12 +62,14 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &ArtifactsArgs) -> Re
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
         .collect();
-    if session.mode == OutputMode::Json
-        && (args.download || args.dest.is_some() || !requested.is_empty() || args.force)
-    {
+    let wants_download = args.download || !requested.is_empty();
+    if session.mode == OutputMode::Json && !wants_download && (args.dest.is_some() || args.force) {
         return Err(CliError::usage(
-            "--json supports artifact listing only and cannot be combined with download options.",
-            vec!["Remove --download, --dest, --artifact, and --force.".to_string()],
+            "--dest and --force require --download or --artifact.",
+            vec![
+                "Pass --download (or --artifact <path>) to download artifacts with --json."
+                    .to_string(),
+            ],
         ));
     }
     let non_interactive = !session.interactive();
@@ -54,13 +85,35 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &ArtifactsArgs) -> Re
             .await?;
     let listing = session.client.list_artifacts(&build_url).await?;
 
-    if session.mode == OutputMode::Json {
+    if session.mode == OutputMode::Json && !wants_download {
         emit_json_success(
             "artifacts",
             &JsonArtifacts {
                 build_url: listing.build_url,
                 build_number: listing.build_number,
                 artifacts: listing.artifacts,
+            },
+        );
+        return Ok(());
+    }
+
+    if session.mode == OutputMode::Json {
+        let selected = if requested.is_empty() {
+            listing.artifacts
+        } else {
+            filter_artifacts(&listing.artifacts, &requested)?
+        };
+        let dest = normalize_dest(args.dest.as_deref())?;
+        let summary =
+            download_artifacts(&session, &build_url, &selected, &dest, args.force, true).await?;
+        emit_json_success(
+            "artifacts",
+            &JsonArtifactDownload {
+                build_url: listing.build_url,
+                build_number: listing.build_number,
+                dest: dest.display().to_string(),
+                downloaded: summary.downloaded,
+                skipped: summary.skipped,
             },
         );
         return Ok(());
@@ -84,7 +137,7 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &ArtifactsArgs) -> Re
         plural_s(artifacts.len())
     ));
 
-    if !args.download && requested.is_empty() {
+    if !wants_download {
         if non_interactive {
             return Ok(());
         }
@@ -94,7 +147,8 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &ArtifactsArgs) -> Re
             return Ok(());
         }
         let dest = prompt_for_dest(args.dest.as_deref())?;
-        return download_artifacts(&session, &build_url, &selected, &dest, args.force).await;
+        download_artifacts(&session, &build_url, &selected, &dest, args.force, false).await?;
+        return Ok(());
     }
     let selected = if requested.is_empty() {
         artifacts
@@ -102,7 +156,8 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &ArtifactsArgs) -> Re
         filter_artifacts(&artifacts, &requested)?
     };
     let dest = normalize_dest(args.dest.as_deref())?;
-    download_artifacts(&session, &build_url, &selected, &dest, args.force).await
+    download_artifacts(&session, &build_url, &selected, &dest, args.force, false).await?;
+    Ok(())
 }
 
 fn filter_artifacts(
@@ -224,22 +279,36 @@ fn artifact_dest_path(dest: &Path, artifact: &ArtifactEntry) -> Result<PathBuf, 
     Ok(path)
 }
 
+struct DownloadSummary {
+    downloaded: Vec<JsonDownloadedArtifact>,
+    skipped: Vec<JsonSkippedArtifact>,
+}
+
 async fn download_artifacts(
     session: &Session,
     build_url: &str,
     artifacts: &[ArtifactEntry],
     dest: &Path,
     force: bool,
-) -> Result<(), CliError> {
-    let (mut downloaded, mut skipped) = (0, 0);
+    quiet: bool,
+) -> Result<DownloadSummary, CliError> {
+    let mut downloaded = Vec::new();
+    let mut skipped = Vec::new();
     for artifact in artifacts {
         let dest_path = artifact_dest_path(dest, artifact)?;
         if !force && dest_path.exists() {
-            print_hint(&format!(
-                "Skipped {} (already exists; pass --force to overwrite).",
-                artifact.relative_path
-            ));
-            skipped += 1;
+            if !quiet {
+                print_hint(&format!(
+                    "Skipped {} (already exists; pass --force to overwrite).",
+                    artifact.relative_path
+                ));
+            }
+            skipped.push(JsonSkippedArtifact {
+                file_name: artifact.file_name.clone(),
+                relative_path: artifact.relative_path.clone(),
+                path: dest_path.display().to_string(),
+                reason: "exists",
+            });
             continue;
         }
         if let Some(parent) = dest_path.parent() {
@@ -254,24 +323,37 @@ async fn download_artifacts(
             .client
             .download_artifact(build_url, &artifact.relative_path, &dest_path)
             .await?;
-        print_ok(&format!(
-            "Downloaded {} -> {} ({bytes} bytes)",
-            artifact.relative_path,
-            dest_path.display()
-        ));
-        downloaded += 1;
+        if !quiet {
+            print_ok(&format!(
+                "Downloaded {} -> {} ({bytes} bytes)",
+                artifact.relative_path,
+                dest_path.display()
+            ));
+        }
+        downloaded.push(JsonDownloadedArtifact {
+            file_name: artifact.file_name.clone(),
+            relative_path: artifact.relative_path.clone(),
+            path: dest_path.display().to_string(),
+            bytes,
+        });
     }
-    let skipped_note = if skipped > 0 {
-        format!(" ({skipped} skipped)")
-    } else {
-        String::new()
-    };
-    print_ok(&format!(
-        "Downloaded {downloaded} artifact{} to {}{skipped_note}.",
-        plural_s(downloaded),
-        dest.display()
-    ));
-    Ok(())
+    if !quiet {
+        let skipped_note = if !skipped.is_empty() {
+            format!(" ({} skipped)", skipped.len())
+        } else {
+            String::new()
+        };
+        print_ok(&format!(
+            "Downloaded {} artifact{} to {}{skipped_note}.",
+            downloaded.len(),
+            plural_s(downloaded.len()),
+            dest.display()
+        ));
+    }
+    Ok(DownloadSummary {
+        downloaded,
+        skipped,
+    })
 }
 
 #[cfg(test)]
