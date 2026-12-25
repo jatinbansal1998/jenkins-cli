@@ -12,6 +12,7 @@ import { chromium, type Browser, type Page } from "playwright-core";
 const FPS = 30;
 const WORKERS = 4;
 const POSTER_FRAME = 0;
+const SAMPLE_AT = 16;
 const root = join(import.meta.dir, "..");
 const demo = join(root, "docs/media/demo");
 const frames = join(root, "dist/demo-frames");
@@ -24,7 +25,10 @@ async function openDemo(browser: Browser): Promise<Page> {
     viewport: { width: 1600, height: 900 },
   });
   await page.goto(`file://${join(demo, "index.html")}#frames`);
-  await page.evaluate("document.fonts.ready.then(() => undefined)");
+  // fonts.ready alone can resolve before a weight has been requested.
+  await page.evaluate(
+    "Promise.all([...document.fonts].map((font) => font.load())).then(() => undefined)",
+  );
   return page;
 }
 
@@ -52,10 +56,22 @@ try {
     const page = await openDemo(browser);
     for (const t of stills) await capture(page, t, join(frames, `at-${t}.png`));
   } else {
+    const pages = await Promise.all(
+      Array.from({ length: WORKERS }, () => openDemo(browser)),
+    );
+    // Pages take turns drawing frames, so any difference between them flickers.
+    const samples = await Promise.all(
+      pages.map(async (page) => {
+        await page.evaluate(`window.demo.render(${SAMPLE_AT})`);
+        return Bun.hash(await page.screenshot());
+      }),
+    );
+    if (new Set(samples).size > 1) {
+      throw new Error("The browser pages draw the same moment differently");
+    }
+    const total = FPS * (await pages[0]!.evaluate<number>("demo.duration"));
     await Promise.all(
-      Array.from({ length: WORKERS }, async (_, worker) => {
-        const page = await openDemo(browser);
-        const total = FPS * (await page.evaluate<number>("demo.duration"));
+      pages.map(async (page, worker) => {
         for (let i = worker; i < total; i += WORKERS) {
           await capture(page, i / FPS, framePath(i));
         }

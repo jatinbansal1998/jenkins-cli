@@ -2,7 +2,7 @@
 
 // The script is in shots, in video seconds. Commands and output are verbatim
 // from four recorded Claude Code sessions, cut to the fields and lines that
-// matter; … marks a cut. `clock` is the session time a shot covers.
+// matter; … marks a cut.
 // In text, [r]…[/] is red, [g]…[/] green and [b]…[/] bright.
 const HOOK = { at: [0, 3.5] };
 const COMMANDS = { at: [31.8, 34.9] };
@@ -26,7 +26,6 @@ const SHOTS = [
       [2.4, ["pending", "pending", "pending", "failed", "pending"]],
     ],
     caption: "Check a Jenkinsfile before pushing.",
-    clock: [1, 8],
     blocks: [
       { at: 0.2, ask: "Check my Jenkinsfile before I push." },
       { at: 1.5, run: "jenkins-cli lint Jenkinsfile --json" },
@@ -59,7 +58,6 @@ const SHOTS = [
     status: [[0, "#4 failed", "red"]],
     states: [[0, FAILED]],
     caption: "Finds the failing stage and commit.",
-    clock: [0, 6],
     blocks: [
       {
         at: 0,
@@ -82,7 +80,6 @@ const SHOTS = [
     status: [[0, "#4 failed", "red"]],
     states: [[0, FAILED]],
     caption: "Reads only the failing stage's log.",
-    clock: [6, 9],
     blocks: [
       {
         at: 0,
@@ -118,7 +115,6 @@ const SHOTS = [
       [3.2, ["ok", "ok", "ok", "ok", "ok"]],
     ],
     caption: "Fixes Cart.java and watches build 5 pass.",
-    clock: [22, 46, 3.2],
     blocks: [
       { at: 0, who: "Claude edits", run: "src/Cart.java" },
       {
@@ -152,19 +148,18 @@ const SHOTS = [
       [2.2, ["running", "pending", "pending"]],
     ],
     caption: "Check running builds and the queue.",
-    clock: [1, 7],
     blocks: [
       { at: 0.2, ask: "What is running, and what is stuck in the queue?" },
       {
         at: 1.4,
-        run: "jenkins-cli run --json; … jenkins-cli queue --json; …",
+        run: "jenkins-cli queue --json; … jenkins-cli queue --running --json; …",
       },
       {
         at: 2.2,
         out: [
-          '{ … [b]"fullJobName": "platform/checkout-load-test"[/], "number": 2, … }',
           '{ … "jobName": "part of platform » deploy-staging #2", …',
           '    "reason": [b]"Waiting for next available executor"[/], … }',
+          '{ … [b]"fullJobName": "platform/checkout-load-test"[/], "number": 2, … }',
         ],
       },
     ],
@@ -184,7 +179,6 @@ const SHOTS = [
       [3.7, ["ok", "ok", "ok", "ok", "ok"]],
     ],
     caption: "Approve a waiting Pipeline step.",
-    clock: [1, 25, 3.7],
     blocks: [
       { at: 0.2, ask: "Approve the waiting shop/checkout-release step." },
       {
@@ -364,7 +358,6 @@ function drawShots(t) {
   const shot = SHOTS.find(({ at }) => t >= at[0] && t < at[1]);
   for (const { el } of SHOTS) el.style.opacity = 0;
   $("job").style.opacity = 0;
-  $("clock").style.opacity = 0;
   $("caption").style.opacity = 0;
   if (!shot) return;
 
@@ -400,12 +393,6 @@ function drawShots(t) {
 
   $("caption").textContent = shot.caption;
   $("caption").style.opacity = alpha;
-  if (shot.clock) {
-    const [a, b, by = shot.at[1] - shot.at[0] - 1.2] = shot.clock;
-    const s = Math.floor(mix(a, b, clamp(local / by)));
-    $("time").textContent = `0:${String(s).padStart(2, "0")}`;
-    $("clock").style.opacity = alpha;
-  }
 }
 
 function drawCommands(t) {

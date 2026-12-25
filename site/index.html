@@ -370,7 +370,7 @@
               Jenkins nodes.
             </p>
             <p class="cmds">
-              <code>run</code> <code>queue</code> <code>nodes</code>
+              <code>queue --running</code> <code>queue</code> <code>nodes</code>
             </p>
           </li>
           <li>
@@ -381,7 +381,8 @@
             </p>
             <p class="cmds">
               <code>status</code> <code>history</code> <code>logs</code>
-              <code>tests</code> <code>changes</code> <code>artifacts</code>
+              <code>tests</code> <code>status --changes</code>
+              <code>artifacts</code>
             </p>
           </li>
           <li>
@@ -392,7 +393,7 @@
             </p>
             <p class="cmds">
               <code>input approve</code> <code>input abort</code>
-              <code>cancel</code> <code>rerun</code>
+              <code>cancel</code> <code>build --rerun</code>
             </p>
           </li>
           <li>
@@ -402,8 +403,9 @@
               and switch servers by profile.
             </p>
             <p class="cmds">
-              <code>lint</code> <code>replay</code> <code>config --apply</code>
-              <code>create</code> <code>--profile</code>
+              <code>lint</code> <code>replay</code>
+              <code>job config --apply</code> <code>job create</code>
+              <code>--profile</code>
             </p>
           </li>
         </ul>
@@ -636,7 +638,7 @@
               </tr>
               <tr>
                 <th scope="row">Which commits are in this build?</th>
-                <td><code>changes</code>, <code>history</code></td>
+                <td><code>status --changes</code>, <code>history</code></td>
                 <td><code>list-changes</code></td>
               </tr>
               <tr>
