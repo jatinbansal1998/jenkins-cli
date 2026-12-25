@@ -216,7 +216,7 @@ pub(crate) fn extract_build_parameters(
 
 pub(crate) fn extract_triggered_by(actions: Option<&[ApiBuildAction]>) -> Option<String> {
     static STARTED_BY: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?i)^started by\s+").unwrap());
+        LazyLock::new(|| Regex::new(r"(?i)^started by\s+").expect("valid static regex"));
     for c in causes_iter(actions) {
         if let Some(u) = normalize_optional_string(c.user_name.as_deref())
             .or_else(|| normalize_optional_string(c.user_id.as_deref()))
@@ -286,9 +286,11 @@ pub(crate) fn is_replay_by(
 }
 
 pub(crate) fn parse_replay_page(page: &str) -> Option<ReplayScripts> {
-    static TEXTAREA: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?is)<textarea\b([^>]*)>(.*?)</textarea>").unwrap());
-    static FIELD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"\bname="_\.([^"]+)""#).unwrap());
+    static TEXTAREA: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?is)<textarea\b([^>]*)>(.*?)</textarea>").expect("valid static regex")
+    });
+    static FIELD: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"\bname="_\.([^"]+)""#).expect("valid static regex"));
     let mut main_script = None;
     let mut loaded_scripts = IndexMap::new();
     for caps in TEXTAREA.captures_iter(page) {
@@ -314,8 +316,9 @@ pub(crate) fn parse_replay_page(page: &str) -> Option<ReplayScripts> {
 }
 
 pub(crate) fn decode_html_text(value: &str) -> String {
-    static ENTITY: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?i)&(?:#x([0-9a-f]+)|#(\d+)|([a-z]+));").unwrap());
+    static ENTITY: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)&(?:#x([0-9a-f]+)|#(\d+)|([a-z]+));").expect("valid static regex")
+    });
     ENTITY
         .replace_all(value, |caps: &regex::Captures| {
             let num = caps
@@ -508,15 +511,12 @@ pub(crate) fn attribute_change_sets(
 
 fn repo_name_from_remote_url(remote_url: &str) -> String {
     let t = remote_url.trim_end_matches('/');
-    let without_git = if t
-        .as_bytes()
-        .last_chunk::<4>()
-        .is_some_and(|s| s.eq_ignore_ascii_case(b".git"))
-    {
-        &t[..t.len() - 4]
-    } else {
-        t
-    };
+    let without_git = t
+        .len()
+        .checked_sub(4)
+        .and_then(|cut| t.split_at_checked(cut))
+        .filter(|(_, suffix)| suffix.eq_ignore_ascii_case(".git"))
+        .map_or(t, |(prefix, _)| prefix);
     let base = without_git.rsplit(['/', ':']).next().unwrap_or("");
     if base.is_empty() { remote_url } else { base }.to_string()
 }

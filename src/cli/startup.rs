@@ -64,9 +64,10 @@ impl StartupFlags {
                 }
                 continue;
             }
-            let (letters, inline) = token[1..]
+            let short = token.strip_prefix('-').unwrap_or(token);
+            let (letters, inline) = short
                 .split_once('=')
-                .map_or((&token[1..], None), |(l, v)| (l, Some(v)));
+                .map_or((short, None), |(l, v)| (l, Some(v)));
             let shorts: Vec<char> = letters.chars().collect();
             for (pos, &ch) in shorts.iter().enumerate() {
                 let name = ch.to_string();

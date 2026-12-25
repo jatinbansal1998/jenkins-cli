@@ -19,7 +19,8 @@ pub struct FilteredLog {
 }
 
 static ANSI: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]").unwrap()
+    Regex::new(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]")
+        .expect("valid static ANSI regex")
 });
 
 const CONCEALED_PREFIX: &str = "\x1b[8mha:////";
@@ -35,11 +36,14 @@ pub fn strip_concealed_metadata<'a>(input: &'a str) -> Cow<'a, str> {
     let mut pos = 0usize;
     let mut search_from = first;
     let mut line_end = 0usize;
-    while let Some(rel) = input[search_from..].find(CONCEALED_PREFIX) {
+    while let Some(rel) = input
+        .get(search_from..)
+        .and_then(|rest| rest.find(CONCEALED_PREFIX))
+    {
         let start = search_from + rel;
         let payload_start = start + CONCEALED_PREFIX.len();
         if payload_start >= line_end {
-            let rest = &input[payload_start..];
+            let rest = input.get(payload_start..).unwrap_or("");
             line_end = payload_start
                 + rest
                     .as_bytes()
@@ -47,8 +51,13 @@ pub fn strip_concealed_metadata<'a>(input: &'a str) -> Cow<'a, str> {
                     .position(|&b| b == b'\n' || b == b'\r')
                     .unwrap_or(rest.len());
         }
-        if let Some(end_rel) = input[payload_start..line_end].find(CONCEALED_SUFFIX) {
-            out.push_str(&input[pos..start]);
+        if let Some(end_rel) = input
+            .get(payload_start..line_end)
+            .and_then(|slice| slice.find(CONCEALED_SUFFIX))
+        {
+            if let Some(prefix) = input.get(pos..start) {
+                out.push_str(prefix);
+            }
             pos = payload_start + end_rel + CONCEALED_SUFFIX.len();
             search_from = pos;
         } else {
@@ -60,7 +69,9 @@ pub fn strip_concealed_metadata<'a>(input: &'a str) -> Cow<'a, str> {
     if pos == 0 {
         return Cow::Borrowed(input);
     }
-    out.push_str(&input[pos..]);
+    if let Some(tail) = input.get(pos..) {
+        out.push_str(tail);
+    }
     Cow::Owned(out)
 }
 
@@ -69,7 +80,8 @@ fn parse_since_duration_ms(input: &str) -> Option<i64> {
     if split == 0 {
         return None;
     }
-    let mult: i64 = match input[split..].to_ascii_lowercase().as_str() {
+    let (digits, unit) = input.split_at_checked(split)?;
+    let mult: i64 = match unit.to_ascii_lowercase().as_str() {
         "ms" => 1,
         "s" => 1_000,
         "m" => 60_000,
@@ -77,7 +89,7 @@ fn parse_since_duration_ms(input: &str) -> Option<i64> {
         "d" => 86_400_000,
         _ => return None,
     };
-    let amount: i64 = input[..split].parse().unwrap_or(i64::MAX);
+    let amount: i64 = digits.parse().unwrap_or(i64::MAX);
     Some(amount.saturating_mul(mult))
 }
 
@@ -205,10 +217,8 @@ fn split_timestamped_line(body: &str) -> Option<(&str, &str)> {
         }
         _ => return None,
     };
-    if b.get(tz_end) != Some(&b' ') || b.get(tz_end + 1) != Some(&b' ') {
-        return None;
-    }
-    Some((&body[..tz_end], &body[tz_end + 2..]))
+    let (ts, rest) = body.split_at_checked(tz_end)?;
+    Some((ts, rest.strip_prefix("  ")?))
 }
 
 /// Fast-path epoch milliseconds for a validated `YYYY-MM-DDTHH:MM:SS.mmm(Z|[+-]HH:MM)`.
@@ -325,7 +335,7 @@ pub fn filter_timestamped_log(text: &str, cutoff_ms: i64) -> Result<FilteredLog,
         while i < bytes.len() && bytes[i] != b'\n' && bytes[i] != b'\r' {
             i += 1;
         }
-        let body = &text[start..i];
+        let body = text.get(start..i).unwrap_or("");
         let end = if i < bytes.len() {
             if bytes[i] == b'\r' && bytes.get(i + 1) == Some(&b'\n') {
                 i + 2
@@ -335,7 +345,7 @@ pub fn filter_timestamped_log(text: &str, cutoff_ms: i64) -> Result<FilteredLog,
         } else {
             i
         };
-        let ending = &text[i..end];
+        let ending = text.get(i..end).unwrap_or("");
         start = end;
         i = end;
 
@@ -388,7 +398,7 @@ pub fn tail_log_lines(text: &str, count: usize) -> FilteredLog {
         }
     }
     FilteredLog {
-        text: text[start..].to_string(),
+        text: text.get(start..).unwrap_or("").to_string(),
         skipped_bytes: start as u64,
     }
 }
@@ -413,7 +423,7 @@ impl<'a> Iterator for LogLines<'a> {
             match bytes[i] {
                 b'\n' => {
                     self.pos = i + 1;
-                    return Some(&self.text[start..=i]);
+                    return self.text.get(start..=i);
                 }
                 b'\r' => {
                     let end = if bytes.get(i + 1) == Some(&b'\n') {
@@ -422,13 +432,13 @@ impl<'a> Iterator for LogLines<'a> {
                         i
                     };
                     self.pos = end + 1;
-                    return Some(&self.text[start..=end]);
+                    return self.text.get(start..=end);
                 }
                 _ => i += 1,
             }
         }
         self.pos = bytes.len();
-        Some(&self.text[start..])
+        self.text.get(start..)
     }
 }
 
@@ -475,15 +485,16 @@ pub fn transform_log_body<'a>(
             out = Cow::Owned(s);
         }
         let prefix_len = log_timestamp_prefix_len(&out);
-        if out[prefix_len..]
-            .strip_prefix("[Pipeline]")
+        if out
+            .get(prefix_len..)
+            .and_then(|rest| rest.strip_prefix("[Pipeline]"))
             .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
         {
             return None;
         }
         if no_timestamps && prefix_len > 0 {
             out = match out {
-                Cow::Borrowed(s) => Cow::Borrowed(&s[prefix_len..]),
+                Cow::Borrowed(s) => Cow::Borrowed(s.get(prefix_len..).unwrap_or(s)),
                 Cow::Owned(mut s) => {
                     s.drain(..prefix_len);
                     Cow::Owned(s)
@@ -494,7 +505,7 @@ pub fn transform_log_body<'a>(
         let prefix_len = log_timestamp_prefix_len(&out);
         if prefix_len > 0 {
             out = match out {
-                Cow::Borrowed(s) => Cow::Borrowed(&s[prefix_len..]),
+                Cow::Borrowed(s) => Cow::Borrowed(s.get(prefix_len..).unwrap_or(s)),
                 Cow::Owned(mut s) => {
                     s.drain(..prefix_len);
                     Cow::Owned(s)
@@ -512,7 +523,7 @@ pub fn transform_log_line(
     no_timestamps: bool,
 ) -> Option<String> {
     let body = strip_line_ending(line);
-    let ending = &line[body.len()..];
+    let ending = line.get(body.len()..).unwrap_or("");
     let out = transform_log_body(body, plain, strip_notes, no_timestamps)?;
     let mut result = String::with_capacity(out.len() + ending.len());
     result.push_str(&out);

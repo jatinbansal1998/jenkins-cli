@@ -46,9 +46,6 @@
 
 ## Harness tests (Bun)
 
-- Always run via `bun run test:harness` (`--isolate`); bare `bun test` leaks
-  mocks across files.
-- `mock.module` mutates modules in place and `mock.restore()` does not revert
-  it; avoid `mock.restore()` in `afterEach` (use `afterAll` if needed).
-- Recreate `spyOn` spies in `beforeEach` (not module scope) and call
-  `mockRestore()` in `afterEach`.
+- Always run via `bun run test:harness` (`--isolate`).
+- Mocking modules or functions (`mock.module`, `spyOn`, etc.) is banned by
+  `.oxlintrc.json`; test against the real program or an external I/O fake.

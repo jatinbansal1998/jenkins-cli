@@ -880,17 +880,20 @@ pub fn error_detail_from_body(content_type: &str, body: &str) -> Option<String> 
 
 fn normalize_error_body(body: &str) -> String {
     static CODE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?is)<style\b[^>]*>.*?</style>|<script\b[^>]*>.*?</script>").unwrap()
+        Regex::new(r"(?is)<style\b[^>]*>.*?</style>|<script\b[^>]*>.*?</script>")
+            .expect("valid static regex")
     });
-    static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<[^>]+>").unwrap());
+    static TAG: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"<[^>]+>").expect("valid static regex"));
     static MESSAGE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)\bMESSAGE:\s*(.+?)(?:\s+(?:SERVLET|URI|STATUS):|$)").unwrap()
+        Regex::new(r"(?i)\bMESSAGE:\s*(.+?)(?:\s+(?:SERVLET|URI|STATUS):|$)")
+            .expect("valid static regex")
     });
-    let body = match body.find("<div id=\"main-panel\"") {
-        Some(start) => {
-            let panel = &body[start..];
-            &panel[..panel.find("<footer").unwrap_or(panel.len())]
-        }
+    let body = match body
+        .find("<div id=\"main-panel\"")
+        .and_then(|start| body.get(start..))
+    {
+        Some(panel) => panel.split_once("<footer").map_or(panel, |(head, _)| head),
         None => body,
     };
     let readable = decode_basic_html_entities(&TAG.replace_all(&CODE.replace_all(body, " "), " "));
@@ -905,8 +908,9 @@ fn normalize_error_body(body: &str) -> String {
 }
 
 fn decode_basic_html_entities(value: &str) -> String {
-    static ENTITY: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?i)&(?:nbsp|quot|#39|apos|lt|gt|amp);").unwrap());
+    static ENTITY: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)&(?:nbsp|quot|#39|apos|lt|gt|amp);").expect("valid static regex")
+    });
     ENTITY
         .replace_all(value, |c: &regex::Captures| {
             match c[0].to_lowercase().as_str() {

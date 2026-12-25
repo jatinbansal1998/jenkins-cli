@@ -78,7 +78,9 @@ where
         min_us: samples_us[0],
         p50_us: percentile(&samples_us, 0.50),
         p95_us: percentile(&samples_us, 0.95),
-        max_us: *samples_us.last().unwrap(),
+        max_us: *samples_us
+            .last()
+            .expect("benchmark iterations must be non-zero"),
     })
 }
 
@@ -204,8 +206,10 @@ fn setup_temp_git_repo(root: &Path) {
         "git@github.com:acme/payments-api.git",
     ]);
     run(&["config", "branch.main.remote", "origin"]);
-    std::fs::create_dir_all(root.join("services/payments")).unwrap();
-    std::fs::write(root.join("services/payments/README.md"), "bench\n").unwrap();
+    std::fs::create_dir_all(root.join("services/payments"))
+        .expect("create benchmark repo subdirectory");
+    std::fs::write(root.join("services/payments/README.md"), "bench\n")
+        .expect("write benchmark repo README");
     run(&["add", "."]);
     run(&["commit", "-m", "bench init"]);
 }
@@ -234,7 +238,7 @@ fn main() {
     let timestamped_log = build_timestamped_log(40_000);
     let since_cutoff =
         jenkins_cli::commands::logs::filters::parse_since_cutoff("2026-08-01T06:00:00Z", 0)
-            .unwrap();
+            .expect("valid benchmark RFC3339 cutoff");
 
     let help_ctx = HelpContext {
         script_name: "jenkins-cli".to_string(),
@@ -244,7 +248,7 @@ fn main() {
         width: 80,
     };
 
-    let tmp_cache = tempfile::tempdir().unwrap();
+    let tmp_cache = tempfile::tempdir().expect("create temporary cache dir");
     let cache = JobCache {
         jenkins_url: "https://ci.example.test".to_string(),
         user: "bench".to_string(),
@@ -253,12 +257,16 @@ fn main() {
         folder_depth: Some(2.0),
     };
     let cache_path = job_cache_path(tmp_cache.path(), &cache.jenkins_url);
-    std::fs::write(&cache_path, serde_json::to_vec(&cache).unwrap()).unwrap();
+    std::fs::write(
+        &cache_path,
+        serde_json::to_vec(&cache).expect("serialize benchmark job cache"),
+    )
+    .expect("write benchmark job cache");
 
-    let tmp_git = tempfile::tempdir().unwrap();
+    let tmp_git = tempfile::tempdir().expect("create temporary git repo dir");
     setup_temp_git_repo(tmp_git.path());
     let git_subdir = tmp_git.path().join("services/payments");
-    let tmp_non_git = tempfile::tempdir().unwrap();
+    let tmp_non_git = tempfile::tempdir().expect("create temporary non-git dir");
 
     let git_ctx = GitContext {
         branch: Some("feature/checkout-v2".to_string()),
@@ -291,8 +299,10 @@ fn main() {
         let root = Cli::command();
         let scan = ArgScan::scan(&root, &parse_args);
         let argv = std::iter::once("jenkins-cli".to_string()).chain(scan.normalized);
-        let matches = root.try_get_matches_from(argv).unwrap();
-        Cli::from_arg_matches(&matches).unwrap()
+        let matches = root
+            .try_get_matches_from(argv)
+            .expect("parse benchmark status args");
+        Cli::from_arg_matches(&matches).expect("hydrate benchmark Cli args")
     }));
 
     record(run_bench("help_render_root", 10, 100, filter, || {
@@ -331,7 +341,7 @@ fn main() {
 
     record(run_bench("log_filter_since_40k", 3, 25, filter, || {
         filter_timestamped_log(&timestamped_log, since_cutoff)
-            .unwrap()
+            .expect("filter synthetic timestamped log")
             .text
             .len()
     }));
@@ -354,14 +364,14 @@ fn main() {
 
     record(run_bench("job_cache_read_2000", 5, 40, filter, || {
         read_job_cache(tmp_cache.path(), "https://ci.example.test")
-            .unwrap()
+            .expect("read benchmark job cache")
             .jobs
             .len()
     }));
 
     record(run_bench("git_infer_rank_2000", 5, 40, filter, || {
         rank_for_git(&git_ctx, &jobs_2000, &[], &[], true)
-            .unwrap()
+            .expect("rank benchmark jobs for git context")
             .ordered_jobs
             .len()
     }));
@@ -373,7 +383,10 @@ fn main() {
     }));
 
     record(run_bench("git_detect_in_repo", 5, 40, filter, || {
-        git::detect_in(&git_subdir).unwrap().remotes.len()
+        git::detect_in(&git_subdir)
+            .expect("detect benchmark git repo")
+            .remotes
+            .len()
     }));
 
     record(run_bench("git_detect_outside_repo", 5, 40, filter, || {
@@ -386,7 +399,10 @@ fn main() {
             kind: "rust-microbench",
             benchmarks: results,
         };
-        println!("{}", serde_json::to_string_pretty(&report).unwrap());
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).expect("serialize benchmark report")
+        );
     } else {
         println!(
             "{:<32} {:>10} {:>10} {:>10} {:>10} {:>6}",

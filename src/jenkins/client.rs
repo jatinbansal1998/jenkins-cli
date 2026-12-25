@@ -685,7 +685,7 @@ impl JenkinsClient {
                 serde_json::from_slice::<serde::de::IgnoredAny>(&body).map_err(|e| {
                     invalid_json_error(ctx).caused_by_detail(format!("serde_json::Error: {e}"))
                 })?;
-                return Err(parse_build_changes(&body).unwrap_err());
+                parse_build_changes(&body)?
             }
         };
         let mut report = normalize_build_changes(&payload, build_url, include_paths);
@@ -1119,8 +1119,9 @@ impl JenkinsClient {
         if let Some(scripts) = parse_replay_page(&page) {
             return Ok(scripts);
         }
-        static REBUILD_FORM: LazyLock<regex::Regex> =
-            LazyLock::new(|| regex::Regex::new(r#"(?i)<form\b[^>]*\baction="rebuild""#).unwrap());
+        static REBUILD_FORM: LazyLock<regex::Regex> = LazyLock::new(|| {
+            regex::Regex::new(r#"(?i)<form\b[^>]*\baction="rebuild""#).expect("valid static regex")
+        });
         if REBUILD_FORM.is_match(&page) {
             return Err(CliError::new(
                 ErrorCode::ReplayPermissionDenied,
@@ -1697,13 +1698,14 @@ fn test_report_unavailable() -> CliError {
 
 fn queue_item_path(path: &str) -> Option<String> {
     static QUEUE: LazyLock<regex::Regex> =
-        LazyLock::new(|| regex::Regex::new(r"/(queue/item/\d+)/?$").unwrap());
+        LazyLock::new(|| regex::Regex::new(r"/(queue/item/\d+)/?$").expect("valid static regex"));
     QUEUE.captures(path).map(|c| c[1].to_string())
 }
 
 fn queue_task_job_path(path: &str) -> Option<String> {
-    static JOB: LazyLock<regex::Regex> =
-        LazyLock::new(|| regex::Regex::new(r"/(job/[^/]+(?:/job/[^/]+)*)/?$").unwrap());
+    static JOB: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"/(job/[^/]+(?:/job/[^/]+)*)/?$").expect("valid static regex")
+    });
     JOB.captures(path).map(|c| c[1].to_string())
 }
 

@@ -157,13 +157,13 @@ pub async fn run_from_menu(
 fn parse_build_custom_params(entries: &[String]) -> Result<IndexMap<String, String>, CliError> {
     let mut params = IndexMap::new();
     for entry in entries {
-        let Some(equals) = entry.find('=').filter(|&i| i > 0) else {
+        let Some((raw_key, value)) = entry.split_once('=').filter(|(k, _)| !k.is_empty()) else {
             return Err(CliError::usage(
                 "Invalid --param value.",
                 vec!["Use --param KEY=VALUE (example: --param DEPLOY_ENV=staging).".to_string()],
             ));
         };
-        let key = entry[..equals].trim();
+        let key = raw_key.trim();
         if key.is_empty() {
             return Err(CliError::usage(
                 "Invalid --param value.",
@@ -176,7 +176,7 @@ fn parse_build_custom_params(entries: &[String]) -> Result<IndexMap<String, Stri
                 vec!["Use unique parameter names when passing --param multiple times.".to_string()],
             ));
         }
-        params.insert(key.to_string(), entry[equals + 1..].to_string());
+        params.insert(key.to_string(), value.to_string());
     }
     Ok(params)
 }

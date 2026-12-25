@@ -2,7 +2,10 @@ import { expect } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { runNativeExecutable } from "../../helpers.native-executable";
+import {
+  type NativeExecutableResult,
+  runNativeExecutable,
+} from "../../helpers.native-executable";
 import { auditCommand } from "./network-audit";
 
 export const jenkinsUrl = process.env.JENKINS_INTEGRATION_URL;
@@ -286,35 +289,19 @@ export function startCli(
   };
 }
 
-export async function invokeCliExecutable(
-  home: string,
-  executable: string,
-  args: string[],
-  envOverrides: Record<string, string | undefined> = {},
-  cwd?: string,
+export async function runAuditedCommand(
+  run: () => Promise<NativeExecutableResult>,
+  finishAudit: () => Promise<void>,
 ): Promise<CliResult> {
-  const env = cliEnv(home, envOverrides);
-  const audit = await auditCommand(
-    [executable, ...args, "--non-interactive", "--no-banner"],
-    [jenkinsUrl, env.JENKINS_URL].filter((url): url is string => Boolean(url)),
-    env.JENKINS_INTEGRATION_AUDIT_DIR,
-    env.JENKINS_INTEGRATION_AUDIT_MODE !== "observe",
-  );
-  let result: Awaited<ReturnType<typeof runNativeExecutable>> | undefined;
+  let result: NativeExecutableResult | undefined;
   const errors: unknown[] = [];
   try {
-    result = await runNativeExecutable({
-      executable: audit.command[0]!,
-      args: audit.command.slice(1),
-      env,
-      cwd,
-      timeoutMs: 120_000,
-    });
+    result = await run();
   } catch (executionError) {
     errors.push(executionError);
   }
   try {
-    await audit.finish();
+    await finishAudit();
   } catch (auditError) {
     if (result && result.exitCode !== 0) {
       errors.push(
@@ -337,6 +324,33 @@ export async function invokeCliExecutable(
     );
   if (errors.length) throw errors[0];
   return { ...result!, output: result!.stdout + result!.stderr };
+}
+
+export async function invokeCliExecutable(
+  home: string,
+  executable: string,
+  args: string[],
+  envOverrides: Record<string, string | undefined> = {},
+  cwd?: string,
+): Promise<CliResult> {
+  const env = cliEnv(home, envOverrides);
+  const audit = await auditCommand(
+    [executable, ...args, "--non-interactive", "--no-banner"],
+    [jenkinsUrl, env.JENKINS_URL].filter((url): url is string => Boolean(url)),
+    env.JENKINS_INTEGRATION_AUDIT_DIR,
+    env.JENKINS_INTEGRATION_AUDIT_MODE !== "observe",
+  );
+  return runAuditedCommand(
+    () =>
+      runNativeExecutable({
+        executable: audit.command[0]!,
+        args: audit.command.slice(1),
+        env,
+        cwd,
+        timeoutMs: 120_000,
+      }),
+    audit.finish,
+  );
 }
 
 function cliEnv(
