@@ -220,33 +220,76 @@ jobs:
           retention-days: 1
 
   jenkins-integration:
-    name: Jenkins integration (${{ matrix.os }}${{ matrix.shard && format(' shard {0}', matrix.shard) || '' }})
+    name: Jenkins integration (${{ matrix.os }}${{ matrix.label && format(' {0}', matrix.label) || '' }})
     needs: [changes, build-cli]
     if: needs.changes.outputs.code == 'true'
     strategy:
       fail-fast: false
       matrix:
         # Each shard starts its own controller; see INTEGRATION_SHARDS in
-        # scripts/test-jenkins-integration.ts. Windows runs only
-        # tests/integration/jenkins-windows.test.ts (WINDOWS_TESTS there).
+        # scripts/test-jenkins-integration.ts. Mutation canaries run in their
+        # own parallel job instead of chaining behind shard 2. Windows runs
+        # only tests/integration/jenkins-windows.test.ts (WINDOWS_TESTS there).
         include:
           - os: ubuntu-latest
+            label: shard 1
+            slug: shard-1
             shard: 1
             test-script: test:integration:jenkins
+            extra-args: ""
           - os: ubuntu-latest
+            label: shard 2
+            slug: shard-2
             shard: 2
+            test-script: test:integration:jenkins
+            extra-args: ""
+          - os: ubuntu-latest
+            label: shard 3
+            slug: shard-3
+            shard: 3
+            test-script: test:integration:jenkins
+            extra-args: ""
+          - os: ubuntu-latest
+            label: shard 4
+            slug: shard-4
+            shard: 4
+            test-script: test:integration:jenkins
+            extra-args: ""
+          - os: ubuntu-latest
+            label: mutation
+            slug: mutation
             test-script: test:mutation:jenkins
+            extra-args: "--mutation-only"
           - os: macos-latest
+            label: shard 1
+            slug: shard-1
             shard: 1
             test-script: test:integration:jenkins
+            extra-args: ""
           - os: macos-latest
+            label: shard 2
+            slug: shard-2
             shard: 2
             test-script: test:integration:jenkins
+            extra-args: ""
+          - os: macos-latest
+            label: shard 3
+            slug: shard-3
+            shard: 3
+            test-script: test:integration:jenkins
+            extra-args: ""
+          - os: macos-latest
+            label: shard 4
+            slug: shard-4
+            shard: 4
+            test-script: test:integration:jenkins
+            extra-args: ""
           - os: windows-latest
             test-script: test:integration:jenkins
+            extra-args: ""
     runs-on: ${{ matrix.os }}
     # The mutation leg rebuilds the CLI once per canary.
-    timeout-minutes: ${{ matrix.test-script == 'test:mutation:jenkins' && 60 || 40 }}
+    timeout-minutes: ${{ matrix.test-script == 'test:mutation:jenkins' && 45 || 30 }}
     steps:
       - uses: actions/checkout@v7
 
@@ -283,12 +326,12 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Cache native Jenkins tools
-        if: runner.os == 'macOS' || runner.os == 'Windows'
+      # Caches native Jenkins WAR/plugins on macOS/Windows and Toxiproxy on Linux/macOS.
+      - name: Cache Jenkins integration tools
         uses: actions/cache@v5
         with:
           path: ${{ runner.temp }}/jenkins-cli-integration-tools
-          key: jenkins-native-${{ runner.os }}-2.568.1-2.15.0-${{ hashFiles('tests/integration/jenkins/plugins.txt') }}
+          key: jenkins-tools-${{ runner.os }}-${{ runner.arch }}-2.568.1-2.15.0-2.12.0-${{ hashFiles('tests/integration/jenkins/plugins.txt') }}
 
       - uses: ./.github/actions/setup-keychain
 
@@ -299,13 +342,13 @@ jobs:
         env:
           REQUIRE_KEYCHAIN_INTEGRATION: "1"
           JENKINS_INTEGRATION_TOOL_CACHE: ${{ runner.temp }}/jenkins-cli-integration-tools
-        run: bun run "${{ matrix.test-script }}" ${{ matrix.shard && format('--shard {0}', matrix.shard) || '' }}
+        run: bun run "${{ matrix.test-script }}" ${{ matrix.shard && format('--shard {0}', matrix.shard) || '' }} ${{ matrix.extra-args }}
 
       - name: Upload Jenkins fault and connection reports
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: jenkins-reports-${{ matrix.os }}${{ matrix.shard && format('-shard-{0}', matrix.shard) || '' }}
+          name: jenkins-reports-${{ matrix.os }}${{ matrix.slug && format('-{0}', matrix.slug) || '' }}
           path: test-artifacts
           if-no-files-found: ignore
 
