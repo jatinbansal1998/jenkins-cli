@@ -56,7 +56,7 @@ function headingSlugs(markdown: string): Set<string> {
       .replaceAll(/[`*_~]/g, "")
       .replaceAll(/[^\p{L}\p{N}\s-]/gu, "")
       .trim()
-      .replaceAll(/\s+/g, "-");
+      .replaceAll(/\s/g, "-");
     if (!base) continue;
     const seen = counts.get(base) ?? 0;
     counts.set(base, seen + 1);
@@ -148,9 +148,12 @@ export function checkDocsPaths(
           continue;
         }
         const [rawPath = "", fragment] = target.split("#", 2);
-        const targetPath = rawPath
-          ? resolve(dirname(absDoc), decodeURIComponent(rawPath))
-          : absDoc;
+        const decodedPath = rawPath ? decodeURIComponent(rawPath) : "";
+        const targetPath = !decodedPath
+          ? absDoc
+          : decodedPath.startsWith("/")
+            ? resolve(repoRoot, decodedPath.slice(1))
+            : resolve(dirname(absDoc), decodedPath);
         if (!existsSync(targetPath)) {
           errors.push(
             `${docFile}:${lineNumber}: broken local link "${target}"`,

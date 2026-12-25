@@ -53,4 +53,16 @@ describe("checkDocsPaths", () => {
       'README.md:5: missing repo path "tests/missing-*.test.ts"',
     ]);
   });
+
+  test("preserves separate spaces in GitHub heading slugs and resolves repo-root links", () => {
+    const repo = makeTempRepo();
+    mkdirSync(join(repo, "docs"), { recursive: true });
+    writeFileSync(join(repo, "docs/guide.md"), "## Foo — bar\n");
+    writeFileSync(
+      join(repo, "docs/nested.md"),
+      "See [Guide](/docs/guide.md#foo--bar) and [Section](#alpha--beta).\n\n## Alpha — beta\n",
+    );
+
+    expect(checkDocsPaths(repo, ["docs/nested.md"])).toEqual([]);
+  });
 });
