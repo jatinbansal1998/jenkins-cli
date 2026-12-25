@@ -33,7 +33,7 @@ jobs:
       - name: Stage site and shared assets
         run: |
           mkdir -p _site/assets
-          cp -r site/. _site/
+          cp -R site/. _site/
           cp assets/favicon.ico assets/icon.svg assets/icon-192.png assets/social-preview.png _site/assets/
 
       - name: Configure GitHub Pages

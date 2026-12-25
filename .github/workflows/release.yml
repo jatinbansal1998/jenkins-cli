@@ -55,7 +55,9 @@ jobs:
             new="$(git show "${commit}:Cargo.toml" | awk -F'"' '!found && /^version = "/ { print $2; found=1 }')"
             # Exactly the package's version line in Cargo.toml and Cargo.lock,
             # nothing else: a dependency bump in Cargo.lock is a code change.
-            expected="$(printf -- '-version = "%s"\n+version = "%s"\n-version = "%s"\n+version = "%s"' "$old" "$new" "$old" "$new")"
+            expected="$(printf '%s\n%s\n%s\n%s' \
+              "-version = \"$old\"" "+version = \"$new\"" \
+              "-version = \"$old\"" "+version = \"$new\"")"
             changed="$(git diff -U0 "$parent" "$commit" | grep -E '^[-+]' | grep -vE '^(\+\+\+|---) ' || true)"
             files="$(git diff --name-only "$parent" "$commit" | sort | tr '\n' ' ')"
             [ -n "$old" ] && [ -n "$new" ] && [ "$old" != "$new" ] && [ "$files" = "Cargo.lock Cargo.toml " ] && [ "$changed" = "$expected" ]

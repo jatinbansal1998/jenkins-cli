@@ -44,7 +44,7 @@ jobs:
               src/* | tests/*.rs | Cargo.toml | Cargo.lock | rust-toolchain.toml | clippy.toml) rust=true ;;
               # The Rust test and keychain-handoff jobs run these too.
               scripts/run-with-linux-keyring.ts | scripts/run-bounded.ts) rust=true harness=true ;;
-              scripts/*.ts | tests/*.ts | package.json | bun.lock | bunfig.toml | tsconfig.json | .oxlintrc.json | .oxfmtrc.json) harness=true ;;
+              scripts/*.ts | tests/*.ts | package.json | bun.lock | bunfig.toml | tsconfig.json | knip.json | .oxlintrc.json | .oxfmtrc.json) harness=true ;;
               *) rust=true harness=true ;;
             esac
           done <<< "$changed"
@@ -80,7 +80,7 @@ jobs:
 
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-machete
+          tool: cargo-machete,actionlint
 
       - name: Unused Rust dependencies
         run: cargo machete
@@ -94,6 +94,21 @@ jobs:
 
       - name: Typecheck harness
         run: bun run typecheck
+
+      - name: Unused TypeScript files and exports
+        run: bun run knip
+
+      - name: Lint GitHub Actions workflows
+        run: actionlint
+
+      - name: Lint shell scripts
+        run: |
+          set -euo pipefail
+          mapfile -t scripts < <(git ls-files '*.sh' 'install')
+          shellcheck "${scripts[@]}"
+
+      - name: Check docs paths
+        run: bun run check:docs
 
       # Offline: only relative links and anchors, so external sites cannot flake CI.
       - name: Check markdown links

@@ -11,6 +11,7 @@
     "lint": "oxlint --deny-warnings --type-aware",
     "lint:fix": "oxlint --fix --type-aware",
     "knip": "knip",
+    "check:docs": "bun scripts/check-docs-paths.ts",
     "typecheck": "bun check --no-script",
     "format": "oxfmt . --write",
     "format:check": "oxfmt . --check",
