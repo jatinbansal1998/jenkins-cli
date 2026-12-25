@@ -111,13 +111,13 @@ such as `status` and `logs` use the latest build unless you select one explicitl
 `--build` also accepts `lastSuccessful`, `lastStable`, `lastFailed`, or
 `lastCompleted`.
 
-| Task            | Commands                                                                |
-| --------------- | ----------------------------------------------------------------------- |
-| Monitor work    | `queue` (`--running`), `nodes`, `wait`                                  |
-| Inspect a build | `status` (`--changes`), `history`, `logs`, `tests`, `artifacts`         |
-| Change work     | `build` (`--rerun`), `cancel`, `replay`, `input approve`, `input abort` |
-| Manage items    | `job params`, `job config`, `job create`                                |
-| Check a change  | `lint`                                                                  |
+| Task            | Commands                                                                                                                           |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| Monitor work    | `queue` (`--running`), `nodes`, `wait` (`--stop-on-input`)                                                                         |
+| Inspect a build | `status` (`--changes`), `history`, `logs`, `tests`, `artifacts`                                                                    |
+| Change work     | `build` (`--rerun`, `--from-stage`, `--logs`), `cancel` (`--force`, `--all`), `annotate`, `replay`, `input approve`, `input abort` |
+| Manage items    | `job params`, `job config`, `job create`                                                                                           |
+| Check a change  | `lint`                                                                                                                             |
 
 `replay` runs a Pipeline build again with an edited Jenkinsfile, without
 committing it, like the Replay button in Jenkins. The new build reuses the
@@ -363,10 +363,11 @@ build result instead, which `--json` reports as `data.result` with `ok: true`.
 | `7`   | The build finished `UNSTABLE` under a watch                                                  |                                                                |
 | `8`   | The build, or its queue item, was aborted on Jenkins under a watch                           |                                                                |
 | `9`   | The build finished `NOT_BUILT` under a watch                                                 |                                                                |
+| `10`  | The watched build paused for a pending Pipeline input (`--stop-on-input`)                    |                                                                |
 | `124` | `wait --timeout` elapsed before the build finished                                           |                                                                |
 | `130` | Interrupted with Ctrl+C, or a prompt was cancelled                                           | `OPERATION_CANCELLED`                                          |
 
-A watch is `build --watch`, `wait`, or `replay --follow`.
+A watch is `build --watch`, `build --logs`, `wait`, or `replay --follow`.
 
 The full list of error codes and their exit codes is in
 [`src/error.rs`](src/error.rs) (`ErrorCode::exit_code`).

@@ -285,6 +285,70 @@ pub(crate) fn is_replay_by(
     has_replay && has_user
 }
 
+const RESTART_CAUSE_CLASS: &str =
+    "org.jenkinsci.plugins.pipeline.modeldefinition.causes.RestartDeclarativePipelineCause";
+
+fn description_mentions_build_number(desc: &str, number: i64) -> bool {
+    let needle = format!("#{number}");
+    let mut rest = desc;
+    while let Some(pos) = rest.find(&needle) {
+        let after = rest
+            .get(pos + needle.len()..)
+            .and_then(|s| s.chars().next());
+        if !after.is_some_and(|c| c.is_ascii_digit()) {
+            return true;
+        }
+        let Some(next) = rest.get(pos + needle.len()..) else {
+            break;
+        };
+        rest = next;
+    }
+    false
+}
+
+fn restart_description_matches(desc: &str, source_build_number: i64, stage_name: &str) -> bool {
+    let Some((prefix, stage)) = desc.split_once(", stage ") else {
+        return false;
+    };
+    description_mentions_build_number(prefix, source_build_number) && stage.trim() == stage_name
+}
+
+pub(crate) fn is_restart_from_stage_by(
+    actions: Option<&[ApiBuildAction]>,
+    source_build_number: i64,
+    stage_name: &str,
+    user: &str,
+) -> bool {
+    let user_low = user.to_lowercase();
+    let (mut has_restart, mut has_user) = (false, false);
+    for c in causes_iter(actions) {
+        let class = normalize_optional_string(c.class.as_deref());
+        if class.as_deref() == Some(RESTART_CAUSE_CLASS) {
+            has_restart |=
+                normalize_optional_string(c.short_description.as_deref()).is_some_and(|desc| {
+                    restart_description_matches(&desc, source_build_number, stage_name)
+                });
+        } else if cause_type(class.as_deref()) == BuildCauseType::User {
+            has_user |= normalize_optional_string(c.user_id.as_deref())
+                .is_some_and(|id| id.to_lowercase() == user_low);
+        }
+    }
+    has_restart && has_user
+}
+
+pub(crate) fn is_pipeline_paused_for_input(pipeline: &PipelineInfo) -> bool {
+    pipeline
+        .status
+        .as_deref()
+        .is_some_and(|s| s.trim().eq_ignore_ascii_case("PAUSED_PENDING_INPUT"))
+        || pipeline.stages.iter().flatten().any(|stage| {
+            stage
+                .status
+                .as_deref()
+                .is_some_and(|s| s.trim().eq_ignore_ascii_case("PAUSED_PENDING_INPUT"))
+        })
+}
+
 pub(crate) fn parse_replay_page(page: &str) -> Option<ReplayScripts> {
     static TEXTAREA: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?is)<textarea\b([^>]*)>(.*?)</textarea>").expect("valid static regex")
@@ -725,6 +789,8 @@ pub(crate) fn build_status_from_api(
 ) -> BuildStatus {
     let actions = details.and_then(|d| d.actions.as_deref());
     let parameters = extract_build_parameters(actions);
+    let building = build.building.unwrap_or(false);
+    let paused_for_input = building && pipeline.as_ref().is_some_and(is_pipeline_paused_for_input);
     BuildStatus {
         disabled,
         build_number: build.number,
@@ -742,6 +808,7 @@ pub(crate) fn build_status_from_api(
         triggered_by: extract_triggered_by(actions),
         failure: None,
         change_sets: None,
+        paused_for_input,
     }
 }
 
@@ -1307,6 +1374,20 @@ load</textarea>"#;
             Some("load")
         );
         assert!(parse_replay_page("<form action=\"rebuild\">").is_none());
+    }
+
+    #[test]
+    fn paused_for_input_is_false_when_build_is_not_building() {
+        let build: ApiBuild =
+            serde_json::from_str(r#"{"number":5,"building":false,"result":"ABORTED"}"#).unwrap();
+        let pipeline = PipelineInfo {
+            status: Some("PAUSED_PENDING_INPUT".to_string()),
+            queue_duration_millis: None,
+            stages: None,
+            failure: None,
+        };
+        let status = build_status_from_api(&build, None, None, Some(pipeline), None, None);
+        assert!(!status.paused_for_input);
     }
 
     #[test]

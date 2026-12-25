@@ -22,10 +22,10 @@ or `brew install jatinbansal1998/tap/jenkins-cli`.
   put a token on the command line.
 - Use the exact job name from `list --search <text> --json` or a `--job-url`.
   `JOB_AMBIGUOUS` lists the candidates in `error.details.candidates`.
-- Writes (`build`, `cancel`, `replay`, `input approve`, `job config --apply`,
-  `job create`) change the controller. Do them only when the user asked. If a
-  build trigger fails with a timeout, check `status` before triggering again:
-  the build may already be queued.
+- Writes (`build`, `cancel`, `annotate`, `replay`, `input approve`,
+  `job config --apply`, `job create`) change the controller. Do them only when
+  the user asked. If a build trigger fails with a timeout, check `status`
+  before triggering again: the build may already be queued.
 - `PROFILE_PROTECTED` (exit 5) means the user marked the profile read-only.
   Ask before adding `--confirm-protected`.
 - Run `jenkins-cli help --json` for every command and flag.
@@ -43,11 +43,22 @@ jenkins-cli tests --job api --failed --json
 # Search a log without reading all of it
 jenkins-cli logs --job api --build 42 --grep 'ERROR|Exception' --context 3 --plain
 
-# Trigger a build and wait for the result (exit code follows the build result)
+# Trigger a build and wait for the result (exit code follows the build result;
+# add --stop-on-input to exit 10 when a Pipeline pauses at an input gate)
 jenkins-cli build api --branch main --param ENV=staging --watch --json
 
-# Rerun the last failed build
+# Trigger a build and stream its live console logs
+jenkins-cli build api --branch main --logs
+
+# Rerun the last failed build, or restart a Declarative Pipeline from a stage
 jenkins-cli build api --rerun --json
+jenkins-cli build api --build 42 --from-stage Deploy --watch --json
+
+# Pin a build and tag it with a display name and description
+jenkins-cli annotate --job api --build 42 --keep --name "v2.1.0" --description "Prod release" --json
+
+# Cancel every running and queued build for a job
+jenkins-cli cancel api --all --json
 
 # Check a Declarative Jenkinsfile before pushing it (exit 1: errors, with line and column when Jenkins gives them)
 jenkins-cli lint Jenkinsfile --json
@@ -60,4 +71,4 @@ jenkins-cli lint Jenkinsfile --json
 
 `0` ok · `1` build `FAILURE`, `lint` errors, or other error · `2` usage · `3` auth ·
 `4` not found · `5` protected profile · `6` Jenkins unreachable or HTTP error ·
-`7` `UNSTABLE` · `8` aborted · `9` `NOT_BUILT` · `124` `wait --timeout` elapsed.
+`7` `UNSTABLE` · `8` aborted · `9` `NOT_BUILT` · `10` paused for input (`--stop-on-input`) · `124` `wait --timeout` elapsed.

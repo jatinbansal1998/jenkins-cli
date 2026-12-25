@@ -1,5 +1,6 @@
 //! Command handlers, one module per command.
 
+pub mod annotate;
 pub mod artifacts;
 pub mod auth;
 pub mod build;
@@ -18,6 +19,7 @@ pub mod queue;
 pub mod refresh_job_cache;
 pub mod replay;
 pub mod rerun;
+pub mod restart;
 pub mod status;
 pub mod tests;
 pub mod trigger;

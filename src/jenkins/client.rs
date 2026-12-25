@@ -15,13 +15,13 @@ use serde::de::DeserializeOwned;
 
 use super::changes::link_previous_revisions;
 use super::http::{
-    Http, PostRequest, PostSubmission, Redirects, WriteKind, error_chain, header_text,
-    invalid_json_error, is_gateway_error, is_html_body, is_jenkins_unavailable, join_url,
-    login_redirect_error, read_json, url_path,
+    Http, PostRequest, PostSubmission, Redirects, WriteKind, content_type_lower, error_chain,
+    header_text, invalid_json_error, is_gateway_error, is_html_body, is_jenkins_unavailable,
+    join_url, login_redirect_error, read_json, sanitize_redirect_location, url_path,
 };
 use super::models::*;
 use super::normalize::*;
-use super::urls::{canonical_job_url, encode_uri_component, normalize_job_url};
+use super::urls::{canonical_job_url, encode_uri_component, normalize_job_url, origin};
 use crate::error::{CliError, ErrorCode};
 use crate::output;
 use crate::util::{lock_mutex, normalize_optional_string};
@@ -1005,6 +1005,137 @@ impl JenkinsClient {
             .await
     }
 
+    /// Best-effort force termination (`POST <build>/term`). Returns `Ok(false)`
+    /// when Jenkins does not expose `/term` (Freestyle builds or newer
+    /// `workflow-job` releases that auto-escalate after `/stop`).
+    pub async fn term_build(&self, build_url: &str) -> Result<bool, CliError> {
+        self.post_optional_build_control(build_url, "term", "terminate build")
+            .await
+    }
+
+    /// Best-effort hard kill (`POST <build>/kill`). Returns `Ok(false)` when
+    /// Jenkins does not expose `/kill`.
+    pub async fn kill_build(&self, build_url: &str) -> Result<bool, CliError> {
+        self.post_optional_build_control(build_url, "kill", "kill build")
+            .await
+    }
+
+    async fn post_optional_build_control(
+        &self,
+        build_url: &str,
+        endpoint: &str,
+        ctx: &str,
+    ) -> Result<bool, CliError> {
+        let req = PostRequest::new(join_url(build_url, endpoint), ctx).manual_redirects();
+        let resp = self.http.post(&req, WriteKind::Idempotent).await?;
+        if resp.status() == StatusCode::NOT_FOUND {
+            return Ok(false);
+        }
+        self.expect_same_origin_write_response(resp, &req.url, ctx)
+            .await?;
+        Ok(true)
+    }
+
+    pub async fn get_build_annotations(
+        &self,
+        build_url: &str,
+    ) -> Result<BuildAnnotations, CliError> {
+        let data: ApiBuildAnnotations = self
+            .http
+            .get_json(
+                &tree_url(build_url, "number,keepLog,displayName,description"),
+                "fetch build annotations",
+            )
+            .await?;
+        Ok(BuildAnnotations {
+            build_number: data.number,
+            build_url: build_url.to_string(),
+            keep_log: data.keep_log.unwrap_or(false),
+            display_name: normalize_optional_string(data.display_name.as_deref()),
+            description: data.description.flatten().filter(|d| !d.is_empty()),
+        })
+    }
+
+    /// Toggles `keepLog` on a build (`POST <build>/toggleLogKeep`). Not
+    /// idempotent: callers must check `get_build_annotations` first.
+    pub async fn toggle_keep_build(&self, build_url: &str) -> Result<(), CliError> {
+        let ctx = "toggle build keep";
+        let req = PostRequest::new(join_url(build_url, "toggleLogKeep"), ctx).manual_redirects();
+        let resp = self.http.post(&req, WriteKind::NonIdempotent).await?;
+        self.expect_same_origin_write_response(resp, &req.url, ctx)
+            .await
+    }
+
+    /// Updates a build's description (`POST <build>/submitDescription`).
+    pub async fn set_build_description(
+        &self,
+        build_url: &str,
+        description: &str,
+    ) -> Result<(), CliError> {
+        let ctx = "update build description";
+        let req = PostRequest::new(join_url(build_url, "submitDescription"), ctx)
+            .body(form_body(&[("description", description)]))
+            .content_type("application/x-www-form-urlencoded; charset=UTF-8")
+            .manual_redirects();
+        let resp = self.http.post(&req, WriteKind::Idempotent).await?;
+        self.expect_same_origin_write_response(resp, &req.url, ctx)
+            .await
+    }
+
+    /// Updates a build's display name and description (`POST <build>/configSubmit`).
+    /// Jenkins requires both fields in the submitted JSON form.
+    pub async fn set_build_config(
+        &self,
+        build_url: &str,
+        display_name: &str,
+        description: &str,
+    ) -> Result<(), CliError> {
+        let ctx = "update build annotations";
+        let json = serde_json::json!({
+            "displayName": display_name,
+            "description": description,
+        })
+        .to_string();
+        let req = PostRequest::new(join_url(build_url, "configSubmit"), ctx)
+            .body(form_body(&[("json", json.as_str())]))
+            .content_type("application/x-www-form-urlencoded; charset=UTF-8")
+            .manual_redirects();
+        let resp = self.http.post(&req, WriteKind::Idempotent).await?;
+        self.expect_same_origin_write_response(resp, &req.url, ctx)
+            .await
+    }
+
+    async fn expect_same_origin_write_response(
+        &self,
+        resp: reqwest::Response,
+        request_url: &str,
+        ctx: &str,
+    ) -> Result<(), CliError> {
+        let status = resp.status();
+        if status.is_redirection() {
+            let Some(loc) = header_text(resp.headers(), "location") else {
+                return Err(login_redirect_error(ctx));
+            };
+            if is_login_or_foreign_redirect(&loc, request_url, self.http.base_url()) {
+                return Err(login_redirect_error(ctx));
+            }
+            return Ok(());
+        }
+        if status.is_success() {
+            let ct = content_type_lower(resp.headers());
+            let body = tokio::time::timeout(self.http.timeout(), resp.text())
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or_default();
+            if is_html_body(&ct, &body) {
+                return Err(login_redirect_error(ctx));
+            }
+            return Ok(());
+        }
+        Err(self.http.http_error(resp, ctx).await)
+    }
+
     pub async fn list_pending_input_actions(
         &self,
         build_url: &str,
@@ -1221,6 +1352,231 @@ impl JenkinsClient {
                         == job_path;
                 (same_job && is_replay_by(item.actions.as_deref(), source_build_number, &self.user))
                     .then_some(id)
+            })
+            .max();
+        Ok(queued.map(|id| TriggerBuildResult {
+            job_url: Some(job_url.to_string()),
+            queue_url: Some(self.with_base(&format!("queue/item/{id}/"))),
+            queue_id: Some(id),
+            ..TriggerBuildResult::default()
+        }))
+    }
+
+    pub async fn get_restart_info(&self, build_url: &str) -> Result<RestartInfo, CliError> {
+        let ctx = "inspect restartable stages";
+        let url = join_url(build_url, "restart/api/json");
+        let resp = self
+            .http
+            .request_raw(
+                Method::GET,
+                &url,
+                Some("application/json"),
+                Redirects::Manual,
+                self.http.default_retries(),
+                ctx,
+            )
+            .await?;
+        if resp.status().is_redirection() {
+            return Err(login_redirect_error(ctx));
+        }
+        if resp.status() == StatusCode::NOT_FOUND {
+            self.assert_build_exists(build_url).await?;
+            return Err(CliError::new(
+                ErrorCode::RestartUnavailable,
+                format!("Build {build_url} cannot be restarted from a stage."),
+                "Restart from stage works only for completed Declarative Pipeline builds with the Pipeline: Declarative plugin installed.",
+            ));
+        }
+        let data: ApiRestartInfo = read_json(self.http.expect_ok(resp, ctx).await?, ctx).await?;
+        Ok(RestartInfo {
+            restart_enabled: data.restart_enabled.unwrap_or(false),
+            restartable_stages: data.restartable_stages.unwrap_or_default(),
+        })
+    }
+
+    pub async fn restart_from_stage(
+        &self,
+        build_url: &str,
+        stage_name: &str,
+    ) -> Result<PostSubmission, CliError> {
+        let ctx = "restart pipeline from stage";
+        let mut url = parse_url(&join_url(build_url, "restart/restartPipeline"))?;
+        url.query_pairs_mut().append_pair("stageName", stage_name);
+        let req = PostRequest::new(url.as_str(), ctx).manual_redirects();
+        self.http.prepare_post().await?;
+        let deadline = tokio::time::Instant::now() + self.http.timeout();
+        let resp =
+            match tokio::time::timeout_at(deadline, self.http.post(&req, WriteKind::NonIdempotent))
+                .await
+            {
+                Ok(Ok(resp)) => resp,
+                Ok(Err(e))
+                    if matches!(
+                        e.code,
+                        ErrorCode::JenkinsUnreachable | ErrorCode::JenkinsTimeout
+                    ) =>
+                {
+                    return Ok(PostSubmission::Unconfirmed { reason: e.message });
+                }
+                Ok(Err(e)) => return Err(e),
+                Err(elapsed) => {
+                    return Ok(PostSubmission::Unconfirmed {
+                        reason: self.http.timeout_error(ctx, elapsed).message,
+                    });
+                }
+            };
+        let status = resp.status();
+        let code = status.as_u16();
+        if status.is_redirection() {
+            let loc = header_text(resp.headers(), "location")
+                .and_then(|l| sanitize_redirect_location(&l, &req.url));
+            return Ok(PostSubmission::Rejected {
+                http_status: code,
+                kind: super::http::RejectionKind::Redirect,
+                detail: loc,
+            });
+        }
+        if !status.is_success() {
+            let err = self.http.http_error(resp, ctx).await;
+            if is_gateway_error(code) {
+                return Ok(PostSubmission::Unconfirmed {
+                    reason: err.message,
+                });
+            }
+            return Ok(PostSubmission::Rejected {
+                http_status: code,
+                kind: super::http::RejectionKind::HttpError,
+                detail: Some(err.message),
+            });
+        }
+        let ct = content_type_lower(resp.headers());
+        let body = match tokio::time::timeout_at(deadline, resp.text()).await {
+            Ok(Ok(text)) => text,
+            Ok(Err(e)) => {
+                return Ok(PostSubmission::Unconfirmed {
+                    reason: format!("could not read response body: {}", error_chain(&e)),
+                });
+            }
+            Err(elapsed) => {
+                return Ok(PostSubmission::Unconfirmed {
+                    reason: self.http.timeout_error(ctx, elapsed).message,
+                });
+            }
+        };
+        if is_html_body(&ct, &body) {
+            return Ok(PostSubmission::Rejected {
+                http_status: code,
+                kind: super::http::RejectionKind::HtmlPage,
+                detail: Some("received an HTML page instead of a Jenkins response".to_string()),
+            });
+        }
+        let parsed: serde_json::Value = match serde_json::from_str(&body) {
+            Ok(v) => v,
+            Err(_) => {
+                return Ok(PostSubmission::Unconfirmed {
+                    reason: "Jenkins returned a non-JSON reply after requesting a stage restart."
+                        .to_string(),
+                });
+            }
+        };
+        let data = parsed.get("data");
+        let succeeded = data
+            .and_then(|d| d.get("success"))
+            .is_some_and(|v| v == "true" || v == true);
+        if succeeded {
+            return Ok(PostSubmission::Accepted);
+        }
+        let message = data
+            .and_then(|d| d.get("message"))
+            .and_then(|m| m.as_str())
+            .map(str::to_string)
+            .or_else(|| {
+                parsed
+                    .get("message")
+                    .and_then(|m| m.as_str())
+                    .map(str::to_string)
+            });
+        Ok(PostSubmission::Rejected {
+            http_status: code,
+            kind: super::http::RejectionKind::HttpError,
+            detail: message,
+        })
+    }
+
+    pub async fn find_restarted_build(
+        &self,
+        job_url: &str,
+        source_build_number: i64,
+        stage_name: &str,
+        after_build_number: i64,
+        after_queue_id: i64,
+    ) -> Result<Option<TriggerBuildResult>, CliError> {
+        let builds: ApiBuildsResponse = self
+            .http
+            .get_json(
+                &tree_url(
+                    job_url,
+                    &format!(
+                        "builds[number,actions[causes[{REPLAY_CAUSE_FIELDS}]]]{{0,{REPLAY_SEARCH_DEPTH}}}"
+                    ),
+                ),
+                "list build history",
+            )
+            .await?;
+        let started = builds
+            .builds
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|b| {
+                let n = b.number.filter(|&n| n > 0 && n > after_build_number)?;
+                is_restart_from_stage_by(
+                    b.actions.as_deref(),
+                    source_build_number,
+                    stage_name,
+                    &self.user,
+                )
+                .then_some(n)
+            })
+            .min();
+        if let Some(number) = started {
+            return Ok(Some(TriggerBuildResult {
+                job_url: Some(job_url.to_string()),
+                build_url: Some(build_url_for(job_url, number)),
+                build_number: Some(number),
+                ..TriggerBuildResult::default()
+            }));
+        }
+        let queue: ApiQueueItemsResponse = self
+            .http
+            .get_json(
+                &self.with_base(&format!(
+                    "queue/api/json?tree=items[id,task[url],actions[causes[{REPLAY_CAUSE_FIELDS}]]]"
+                )),
+                "list queue items",
+            )
+            .await?;
+        let job_path = url_path(job_url, None);
+        let queued = queue
+            .items
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|item| {
+                let id = item.id.filter(|&id| id > after_queue_id)?;
+                let same_job = job_path.is_some()
+                    && item
+                        .task
+                        .as_ref()
+                        .and_then(|t| t.url.as_deref())
+                        .and_then(|u| url_path(u, None))
+                        == job_path;
+                (same_job
+                    && is_restart_from_stage_by(
+                        item.actions.as_deref(),
+                        source_build_number,
+                        stage_name,
+                        &self.user,
+                    ))
+                .then_some(id)
             })
             .max();
         Ok(queued.map(|id| TriggerBuildResult {
@@ -1694,6 +2050,23 @@ fn test_report_unavailable() -> CliError {
         "Test-result reporting is unavailable on this Jenkins controller.",
         "Install or enable a compatible test-report publisher, then try again.",
     )
+}
+
+fn is_login_or_foreign_redirect(location: &str, request_url: &str, base_url: &str) -> bool {
+    let Ok(base) = url::Url::parse(&canonical_job_url(base_url)) else {
+        return true;
+    };
+    let Ok(req) = url::Url::parse(request_url) else {
+        return true;
+    };
+    let Ok(resolved) = req.join(location) else {
+        return true;
+    };
+    if origin(&resolved) != origin(&base) {
+        return true;
+    }
+    let path = resolved.path().to_lowercase();
+    path.contains("/login") || path.contains("/securityrealm/") || path.contains("/commencelogin")
 }
 
 fn queue_item_path(path: &str) -> Option<String> {

@@ -81,6 +81,7 @@ pub const FULL_HELP_COMMANDS: &[&[&str]] = &[
     &["tests"],
     &["artifacts"],
     &["cancel"],
+    &["annotate"],
     &["queue"],
     &["nodes"],
     &["replay"],

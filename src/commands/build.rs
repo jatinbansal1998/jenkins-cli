@@ -9,17 +9,21 @@ use indexmap::IndexMap;
 use serde::Serialize;
 
 use super::auth::shell_escape;
+use super::input::{JsonInputAction, json_input_action};
+use super::logs::follow_build;
 use super::trigger::{print_started, trigger};
 use super::wait::{WaitOptions, WaitResult, WatchStyle, wait_for_build};
 use super::{
     ActiveBuild, check_job_exclusivity, command_args, dispatch_active_build_action, history,
-    job_query, open_session, rerun,
+    job_query, open_session, rerun, restart,
 };
 use crate::cli::args::GlobalArgs;
 use crate::cli::commands::BuildArgs;
 use crate::config::resolve::assert_protected_mutation_allowed;
 use crate::context::Context;
-use crate::error::{CliError, ErrorCode, exit_code_for_build_result};
+use crate::error::{
+    CliError, EXIT_ABORTED, EXIT_PENDING_INPUT, ErrorCode, exit_code_for_build_result,
+};
 use crate::flows::build_pre::{
     BRANCH_REMOVE_VALUE, BuildPreContext, BuildPreState, ParameterMode, branch_choices_with_git,
     branch_picker_options, remove_branch_from_cache, run_build_pre_flow,
@@ -33,14 +37,16 @@ use crate::jenkins::urls::{are_same_job_urls, canonical_job_url, normalize_optio
 use crate::jobs::fuzzy::job_display_name;
 use crate::jobs::resolve_job_match_refreshing;
 use crate::jobs::state::{cached_branch_history, cached_branches, dedupe_case_insensitive};
-use crate::output::{emit_json_success, print_hint, print_line, print_ok};
+use crate::output::{
+    emit_json_success, print_error, print_hint, print_line, print_ok, print_warning,
+};
 use crate::prompts::{self, PromptOption, Text, operation_cancelled};
 use crate::session::{OutputMode, Session};
 use crate::targets::{
     UrlFlag, ensure_valid_url, infer_job_non_interactive, load_jobs_non_empty,
     maybe_refresh_for_git_branch, normalize_controller_target_url,
 };
-use crate::watch::follow::FollowTarget;
+use crate::watch::follow::{BuildFollower, FollowEvent, FollowTarget};
 use crate::watch::notify::notify_build_complete;
 use crate::watch::parse_watch_interval_ms;
 
@@ -62,6 +68,8 @@ struct BuildReceipt {
     queued: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     result: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pending_inputs: Option<Vec<JsonInputAction>>,
 }
 
 struct BuildRequest {
@@ -72,6 +80,8 @@ struct BuildRequest {
     default_branch: bool,
     branch_param: String,
     watch: Option<bool>,
+    logs: bool,
+    stop_on_input: bool,
     interval_ms: Option<u64>,
     return_to_caller: bool,
 }
@@ -83,17 +93,75 @@ pub async fn run(
     branch_param_passed: bool,
 ) -> Result<u8, CliError> {
     let session = open_session(ctx, global, "build")?;
-    let has_build_selector = args.build.build.is_some()
-        || args
-            .build_url
-            .build_url
-            .as_deref()
-            .is_some_and(|u| !u.trim().is_empty());
-    if !args.rerun && has_build_selector {
+    if args.logs && args.watch == Some(true) {
+        return Err(either_or("Use either --watch or --logs, not both."));
+    }
+    if args.logs && args.stop_on_input {
         return Err(CliError::usage(
-            "--build and --build-url require --rerun.",
-            vec!["Pass --rerun to rebuild a past build with its recorded parameters.".to_string()],
+            "--stop-on-input requires --watch and cannot be combined with --logs.",
+            vec![
+                "Use --watch --stop-on-input to stop when a Pipeline pauses for input.".to_string(),
+            ],
         ));
+    }
+    if args.logs && session.mode == OutputMode::Json {
+        return Err(CliError::usage(
+            "Cannot combine --logs with --json.",
+            vec![
+                "Use --watch --json for a structured final receipt, or `logs --jsonl` for structured log streaming."
+                    .to_string(),
+            ],
+        ));
+    }
+    if args.stop_on_input && args.watch != Some(true) {
+        return Err(CliError::usage(
+            "--stop-on-input requires --watch.",
+            vec![
+                "Pass --watch --stop-on-input to watch until completion or a pending input."
+                    .to_string(),
+            ],
+        ));
+    }
+    let has_from_stage = args.from_stage.is_some();
+    if args.rerun && has_from_stage {
+        return Err(either_or("Use either --rerun or --from-stage, not both."));
+    }
+    let has_build_selector = args.build.build.is_some() || args.build_url.build_url.is_some();
+    if !args.rerun && !has_from_stage && has_build_selector {
+        return Err(CliError::usage(
+            "--build and --build-url require --rerun or --from-stage.",
+            vec![
+                "Pass --rerun to rebuild a past build with its recorded parameters, or --from-stage <stage> to restart a Declarative Pipeline from a stage."
+                    .to_string(),
+            ],
+        ));
+    }
+    if has_from_stage {
+        let stage = args
+            .from_stage
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                CliError::usage(
+                    "Invalid --from-stage value.",
+                    vec!["Provide the name of a stage in the Declarative Pipeline.".to_string()],
+                )
+            })?;
+        if args.branch.is_some()
+            || !args.param.is_empty()
+            || args.without_params
+            || args.default_branch
+            || branch_param_passed
+        {
+            return Err(CliError::usage(
+                "--from-stage restarts a Declarative Pipeline with its original parameters and cannot be combined with --branch, --branch-param, --param, or --without-params.",
+                vec!["Remove the parameter override flags, or drop --from-stage to trigger a new build with custom parameters.".to_string()],
+            ));
+        }
+        assert_protected_mutation_allowed(&session.env)?;
+        let interval_ms = parse_watch_interval_ms(args.interval.interval.as_deref())?;
+        return restart::run_build_restart(ctx, &session, args, stage, interval_ms).await;
     }
     if args.rerun {
         if args.branch.is_some()
@@ -139,6 +207,8 @@ pub async fn run(
         default_branch,
         branch_param,
         watch: args.watch,
+        logs: args.logs,
+        stop_on_input: args.stop_on_input,
         interval_ms: parse_watch_interval_ms(args.interval.interval.as_deref())?,
         return_to_caller: false,
     };
@@ -170,6 +240,8 @@ pub async fn run_from_menu(
         default_branch: false,
         branch_param: normalize_branch_param(&session.env.branch_param_default)?,
         watch: None,
+        logs: false,
+        stop_on_input: false,
         interval_ms: None,
         return_to_caller: true,
     };
@@ -417,6 +489,26 @@ async fn run_build_once(
     let receipt_job_url = canonical_job_url(result.job_url.as_deref().unwrap_or(&job_url));
     let initially_queued = result.queue_url.is_some() && result.build_url.is_none();
 
+    if request.logs {
+        let code =
+            follow_triggered_build_logs(ctx, session, &job_url, &active, request.interval_ms)
+                .await?;
+        return Ok((
+            BuildReceipt {
+                job: display,
+                job_url: receipt_job_url,
+                queued: false,
+                queue_url: result.queue_url,
+                queue_id: result.queue_id,
+                build_url: result.build_url,
+                build_number: result.build_number,
+                result: None,
+                pending_inputs: None,
+            },
+            code,
+        ));
+    }
+
     if request.watch != Some(true) {
         return Ok((
             BuildReceipt {
@@ -428,6 +520,7 @@ async fn run_build_once(
                 build_url: result.build_url,
                 build_number: result.build_number,
                 result: None,
+                pending_inputs: None,
             },
             0,
         ));
@@ -441,9 +534,17 @@ async fn run_build_once(
         request.interval_ms,
         false,
         structured,
+        request.stop_on_input,
     )
     .await?;
     let code = finish_watch(ctx, &display, &watched).await.unwrap_or(0);
+    let pending_inputs = watched.paused_for_input.then(|| {
+        watched
+            .pending_inputs
+            .iter()
+            .map(json_input_action)
+            .collect()
+    });
     Ok((
         BuildReceipt {
             job: display,
@@ -458,12 +559,16 @@ async fn run_build_once(
             build_number: watched.build_number.or(result.build_number),
             queued: watched.cancelled && initially_queued,
             result: Some(watched.result),
+            pending_inputs,
         },
         code,
     ))
 }
 
 pub(super) async fn finish_watch(ctx: &Context, display: &str, watched: &WaitResult) -> Option<u8> {
+    if watched.paused_for_input {
+        return Some(EXIT_PENDING_INPUT);
+    }
     if watched.cancelled || watched.cancel_issued {
         return None;
     }
@@ -474,6 +579,63 @@ pub(super) async fn finish_watch(ctx: &Context, display: &str, watched: &WaitRes
     )
     .await;
     (watched.result != "SUCCESS").then(|| exit_code_for_build_result(&watched.result))
+}
+
+pub(super) async fn follow_triggered_build_logs(
+    ctx: &Context,
+    session: &Session,
+    job_url: &str,
+    active: &ActiveBuild,
+    interval_ms: Option<u64>,
+) -> Result<u8, CliError> {
+    let build_url = match active.build_url.clone() {
+        Some(url) => url,
+        None => {
+            let target = FollowTarget::Triggered {
+                job_url: job_url.to_string(),
+                build_url: None,
+                build_number: active.build_number,
+                queue_url: active.queue_url.clone(),
+                baseline: active.baseline,
+            };
+            let mut follower = BuildFollower::new(session, target, interval_ms, None, None);
+            loop {
+                match follower.next().await? {
+                    FollowEvent::Outage(message) => print_warning(&message),
+                    FollowEvent::Queued { .. } | FollowEvent::Waiting { .. } => {}
+                    FollowEvent::Started { build_url } => break build_url,
+                    FollowEvent::QueueCancelled => {
+                        print_error("Queued build was cancelled before it started.");
+                        return Ok(EXIT_ABORTED);
+                    }
+                    event => {
+                        return Err(CliError::new(
+                            ErrorCode::NoActiveBuild,
+                            format!("Build stopped before logs could begin ({event:?})."),
+                            vec![],
+                        ));
+                    }
+                }
+            }
+        }
+    };
+    let code = follow_build(ctx, session, &build_url).await?;
+    if code != 0 {
+        return Ok(code);
+    }
+    let status = session.client.get_build_log_status(&build_url).await?;
+    if status.building {
+        return Ok(0);
+    }
+    let result = status.result_or_unknown();
+    let number = status
+        .build_number
+        .map_or("?".to_string(), |n| n.to_string());
+    print_ok(&format!("Build #{number} finished: {result}."));
+    if result != "SUCCESS" {
+        return Ok(exit_code_for_build_result(&result));
+    }
+    Ok(0)
 }
 
 async fn run_interactive(
@@ -501,6 +663,15 @@ async fn run_interactive(
         let triggered = trigger(session, &job_url, &config.params, Some(&config.branch)).await?;
         print_started(&display, &job_url, &triggered);
 
+        let mut active = ActiveBuild::triggered(&triggered);
+        if request.logs {
+            let code =
+                follow_triggered_build_logs(ctx, session, &job_url, &active, request.interval_ms)
+                    .await?;
+            exit_code.set(code);
+            return Ok(false);
+        }
+
         let should_watch = match request.watch {
             Some(watch) => watch,
             None => prompts::confirm("Watch build status until completion?", true)?
@@ -515,15 +686,17 @@ async fn run_interactive(
             branch_param: &request.branch_param,
             watch: should_watch,
         });
-        let mut active = ActiveBuild::triggered(&triggered);
         if should_watch {
-            let watched = watch_active(
+            let watched = watch_triggered(
                 ctx,
                 session,
                 &display,
                 &job_url,
                 &active,
                 request.interval_ms,
+                ctx.stdout_is_tty,
+                false,
+                request.stop_on_input,
             )
             .await?;
             active.watched(watched.build_url.clone(), watched.build_number);
@@ -948,6 +1121,7 @@ pub async fn watch_active(
         interval_ms,
         ctx.stdout_is_tty,
         false,
+        false,
     )
     .await
 }
@@ -962,6 +1136,7 @@ pub(super) async fn watch_triggered(
     interval_ms: Option<u64>,
     spinner: bool,
     suppress_output: bool,
+    stop_on_input: bool,
 ) -> Result<WaitResult, CliError> {
     wait_for_build(
         ctx,
@@ -979,6 +1154,7 @@ pub(super) async fn watch_triggered(
             timeout_ms: None,
             spinner,
             suppress_output,
+            stop_on_input,
             style: WatchStyle::Build,
         },
     )

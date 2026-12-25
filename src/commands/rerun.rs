@@ -4,7 +4,8 @@
 use indexmap::IndexMap;
 use serde::Serialize;
 
-use super::build::{finish_watch, watch_triggered};
+use super::build::{finish_watch, follow_triggered_build_logs, watch_triggered};
+use super::input::{JsonInputAction, json_input_action};
 use super::trigger::{Triggered, print_started, trigger};
 use super::{ActiveBuild, build_selector, build_target_selector};
 use crate::cli::commands::{BuildArgs, BuildTargetArgs};
@@ -28,11 +29,14 @@ struct JsonSource {
 }
 
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct RerunReceipt {
     source: JsonSource,
     target: JsonMutationTarget,
     #[serde(skip_serializing_if = "Option::is_none")]
     result: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pending_inputs: Option<Vec<JsonInputAction>>,
 }
 
 /// A triggered rerun and the build it copied.
@@ -62,6 +66,10 @@ pub async fn run_build_rerun(
     if !structured {
         print_rerun_result(&job_label, &job_url, source, &rerun);
     }
+    let active = ActiveBuild::triggered(&rerun.triggered);
+    if args.logs {
+        return follow_triggered_build_logs(ctx, session, &job_url, &active, interval_ms).await;
+    }
     let watch = args.watch == Some(true);
     if !watch {
         if structured {
@@ -74,12 +82,12 @@ pub async fn run_build_rerun(
                     },
                     target: json_trigger_target(&rerun.triggered.result),
                     result: None,
+                    pending_inputs: None,
                 },
             );
         }
         return Ok(0);
     }
-    let active = ActiveBuild::triggered(&rerun.triggered);
     let watched = watch_triggered(
         ctx,
         session,
@@ -87,8 +95,9 @@ pub async fn run_build_rerun(
         &job_url,
         &active,
         interval_ms,
-        false,
+        !structured && session.interactive() && ctx.stdout_is_tty,
         structured,
+        args.stop_on_input,
     )
     .await?;
     let code = finish_watch(ctx, &job_label, &watched).await.unwrap_or(0);
@@ -98,6 +107,13 @@ pub async fn run_build_rerun(
             build_number: watched.build_number.or(rerun.triggered.result.build_number),
             ..rerun.triggered.result
         };
+        let pending_inputs = watched.paused_for_input.then(|| {
+            watched
+                .pending_inputs
+                .iter()
+                .map(json_input_action)
+                .collect()
+        });
         emit_json_success(
             "build",
             &RerunReceipt {
@@ -107,6 +123,7 @@ pub async fn run_build_rerun(
                 },
                 target: json_trigger_target(&target),
                 result: Some(watched.result),
+                pending_inputs,
             },
         );
     }

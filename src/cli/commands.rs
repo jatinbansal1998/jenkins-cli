@@ -46,7 +46,7 @@ pub enum Command {
         #[command(subcommand)]
         command: JobCommand,
     },
-    /// Trigger or rerun a Jenkins build
+    /// Trigger, rerun, or restart a Jenkins build
     Build(BuildArgs),
     /// Show build status (and optionally causes/commits with --changes)
     #[command(after_help = BUILD_METADATA_HELP)]
@@ -65,6 +65,8 @@ pub enum Command {
     Artifacts(ArtifactsArgs),
     /// Cancel a queued or running build
     Cancel(CancelArgs),
+    /// Pin a build or set its display name and description
+    Annotate(AnnotateArgs),
     /// Show the Jenkins build queue or running builds
     Queue(QueueArgs),
     /// Show Jenkins agents and executor usage
@@ -244,6 +246,9 @@ pub struct BuildArgs {
     /// Rerun the last failed build (or one selected with --build/--build-url) reusing its recorded parameters
     #[arg(long, action = ArgAction::Set, default_value_t = false)]
     pub rerun: bool,
+    /// Restart a completed Declarative Pipeline from a named stage (uses --build/--build-url or the last completed build)
+    #[arg(long, value_name = "stage")]
+    pub from_stage: Option<String>,
     #[command(flatten)]
     pub build: BuildArg,
     #[command(flatten)]
@@ -265,6 +270,12 @@ pub struct BuildArgs {
     /// Watch build status until completion
     #[arg(long)]
     pub watch: Option<bool>,
+    /// Stream the new build's console logs until completion and exit with its result
+    #[arg(long, action = ArgAction::Set, default_value_t = false)]
+    pub logs: bool,
+    /// Stop watching and exit 10 when a Pipeline pauses at an input step (requires --watch)
+    #[arg(long, action = ArgAction::Set, default_value_t = false)]
+    pub stop_on_input: bool,
     #[command(flatten)]
     pub interval: IntervalArg,
     #[command(flatten)]
@@ -331,6 +342,9 @@ pub struct WaitArgs {
     /// Overall wait deadline (e.g. 30m, 2h); the request timeout comes from JENKINS_TIMEOUT_MS or the profile
     #[arg(long)]
     pub timeout: Option<String>,
+    /// Stop waiting and exit 10 when a Pipeline pauses at an input step
+    #[arg(long, action = ArgAction::Set, default_value_t = false)]
+    pub stop_on_input: bool,
     #[command(flatten)]
     pub json: JsonArg,
 }
@@ -432,6 +446,33 @@ pub struct CancelArgs {
     pub build_url: BuildUrlArg,
     #[command(flatten)]
     pub queue_url: QueueUrlArg,
+    /// Escalate a running build from /stop to /term and /kill if it does not stop
+    #[arg(long, action = ArgAction::Set, default_value_t = false)]
+    pub force: bool,
+    /// Cancel every running and queued build for the selected job
+    #[arg(long, action = ArgAction::Set, default_value_t = false)]
+    pub all: bool,
+    #[command(flatten)]
+    pub json: JsonArg,
+}
+
+#[derive(Args, Debug, Clone, PartialEq, Eq)]
+pub struct AnnotateArgs {
+    #[command(flatten)]
+    pub job: JobArgs,
+    #[command(flatten)]
+    pub build: BuildArg,
+    #[command(flatten)]
+    pub build_url: BuildUrlArg,
+    /// Set the build display name (empty string resets to #N)
+    #[arg(long)]
+    pub name: Option<String>,
+    /// Set the build description (- reads stdin; empty string clears it)
+    #[arg(long)]
+    pub description: Option<String>,
+    /// Keep this build forever (--no-keep to allow log rotation to discard it)
+    #[arg(long)]
+    pub keep: Option<bool>,
     #[command(flatten)]
     pub json: JsonArg,
 }

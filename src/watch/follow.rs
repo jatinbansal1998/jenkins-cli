@@ -15,7 +15,8 @@ use super::{
 use crate::config::resolve::assert_protected_mutation_allowed;
 use crate::error::{CliError, ErrorCode};
 use crate::jenkins::client::JenkinsClient;
-use crate::jenkins::models::BuildStatus;
+use crate::jenkins::http::is_jenkins_unavailable;
+use crate::jenkins::models::{BuildStatus, PendingInputAction};
 use crate::session::Session;
 
 /// What to follow.
@@ -74,6 +75,12 @@ pub enum FollowEvent {
     Started { build_url: String },
     /// The build is running.
     Running(Box<BuildStatus>),
+    /// The build is paused waiting for one or more Pipeline `input` steps.
+    PausedForInput {
+        status: Box<BuildStatus>,
+        build_url: String,
+        actions: Vec<PendingInputAction>,
+    },
     /// The build ended. `build_url` is Jenkins' URL for it. Final.
     Finished {
         status: Box<BuildStatus>,
@@ -209,6 +216,7 @@ impl<'a> BuildFollower<'a> {
                             FollowEvent::Queued { .. }
                                 | FollowEvent::Waiting { .. }
                                 | FollowEvent::Running(_)
+                                | FollowEvent::PausedForInput { .. }
                         ) {
                             self.delay_ms =
                                 Some(next_watch_poll_ms(self.completed_polls, self.interval_ms));
@@ -233,6 +241,18 @@ impl<'a> BuildFollower<'a> {
         if let Some(build_url) = self.build_url.clone() {
             let status = client.get_build_status(&build_url).await?;
             if status.building {
+                if status.paused_for_input {
+                    let actions = match client.list_pending_input_actions(&build_url).await {
+                        Ok(actions) => actions,
+                        Err(err) if is_jenkins_unavailable(&err) => return Err(err),
+                        Err(_) => Vec::new(),
+                    };
+                    return Ok(Some(FollowEvent::PausedForInput {
+                        status: Box::new(status),
+                        build_url,
+                        actions,
+                    }));
+                }
                 return Ok(Some(FollowEvent::Running(Box::new(status))));
             }
             let build_url = status

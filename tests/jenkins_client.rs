@@ -22,13 +22,19 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 /// The logger stays silent: debug is off and the client never logs errors
 /// itself, so its directory is never created.
-fn client_with(base_url: &str, user: &str, timeout_ms: u64, use_crumb: bool) -> JenkinsClient {
+fn client_with_retries(
+    base_url: &str,
+    user: &str,
+    timeout_ms: u64,
+    transport_retries: u64,
+    use_crumb: bool,
+) -> JenkinsClient {
     let http = Http::new(HttpOptions {
         base_url: base_url.to_string(),
         user: user.to_string(),
         token: Box::new(|| Ok("secret-token".to_string())),
         timeout_ms: Some(timeout_ms),
-        transport_retries: Some(0),
+        transport_retries: Some(transport_retries),
         use_crumb,
         extra_ca_files: vec![],
         logger: Arc::new(Logger::new(
@@ -38,6 +44,10 @@ fn client_with(base_url: &str, user: &str, timeout_ms: u64, use_crumb: bool) -> 
     })
     .unwrap();
     JenkinsClient::new(http, user, None)
+}
+
+fn client_with(base_url: &str, user: &str, timeout_ms: u64, use_crumb: bool) -> JenkinsClient {
+    client_with_retries(base_url, user, timeout_ms, 0, use_crumb)
 }
 
 fn client(base_url: &str, user: &str) -> JenkinsClient {
@@ -586,4 +596,487 @@ async fn explicit_job_wins_over_git_inference_and_config_never_infers() {
         .unwrap_err();
     assert_eq!(opted_out.code, ErrorCode::InvalidUsage);
     assert_eq!(opted_out.message, "Missing required --job.");
+}
+
+#[tokio::test]
+async fn term_and_kill_report_availability_without_failing_on_404() {
+    let server = MockServer::start().await;
+    let build_url = format!("{}/job/pipeline/7/", server.uri());
+    Mock::given(method("POST"))
+        .and(path("/job/pipeline/7/term"))
+        .respond_with(ResponseTemplate::new(202))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/job/pipeline/7/kill"))
+        .respond_with(ResponseTemplate::new(404))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let c = client(&server.uri(), "alice");
+    assert!(c.term_build(&build_url).await.unwrap());
+    assert!(!c.kill_build(&build_url).await.unwrap());
+}
+
+#[tokio::test]
+async fn find_restarted_build_ignores_preexisting_builds_and_matches_stage_and_user() {
+    let server = MockServer::start().await;
+    let job_url = format!("{}/job/deploy/", server.uri());
+    Mock::given(method("GET"))
+        .and(path("/job/deploy/api/json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "builds": [
+                {
+                    "number": 5,
+                    "actions": [{
+                        "causes": [
+                            {
+                                "_class": "org.jenkinsci.plugins.pipeline.modeldefinition.causes.RestartDeclarativePipelineCause",
+                                "shortDescription": "Restarted from build #1, stage Deliver"
+                            },
+                            {
+                                "_class": "hudson.model.Cause$UserIdCause",
+                                "userId": "alice"
+                            }
+                        ]
+                    }]
+                },
+                {
+                    "number": 4,
+                    "actions": [{
+                        "causes": [
+                            {
+                                "_class": "org.jenkinsci.plugins.pipeline.modeldefinition.causes.RestartDeclarativePipelineCause",
+                                "shortDescription": "Restarted from build #10, stage Deliver"
+                            },
+                            {
+                                "_class": "hudson.model.Cause$UserIdCause",
+                                "userId": "alice"
+                            }
+                        ]
+                    }]
+                },
+                {
+                    "number": 3,
+                    "actions": [{
+                        "causes": [
+                            {
+                                "_class": "org.jenkinsci.plugins.pipeline.modeldefinition.causes.RestartDeclarativePipelineCause",
+                                "shortDescription": "Restarted from build #1, stage Deliver"
+                            },
+                            {
+                                "_class": "hudson.model.Cause$UserIdCause",
+                                "userId": "alice"
+                            }
+                        ]
+                    }]
+                }
+            ]
+        })))
+        .mount(&server)
+        .await;
+
+    let c = client(&server.uri(), "alice");
+    // Baseline 3 must ignore #3 (pre-existing) and #4 (build #10 != #1), picking #5.
+    let found = c
+        .find_restarted_build(&job_url, 1, "Deliver", 3, 0)
+        .await
+        .unwrap()
+        .expect("restarted build #5");
+    assert_eq!(found.build_number, Some(5));
+    assert_eq!(
+        found.build_url.as_deref(),
+        Some(format!("{job_url}5/").as_str())
+    );
+}
+
+#[tokio::test]
+async fn restart_from_stage_parses_ok_and_rejected_json_bodies() {
+    let server = MockServer::start().await;
+    let build_url = format!("{}/job/deploy/1/", server.uri());
+    Mock::given(method("POST"))
+        .and(path("/job/deploy/1/restart/restartPipeline"))
+        .and(query_param("stageName", "Deliver"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "status": "ok",
+            "data": { "success": "true", "message": "ok" }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/job/deploy/1/restart/restartPipeline"))
+        .and(query_param("stageName", "Bad"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "status": "ok",
+            "data": { "success": "false", "message": "Stage Bad not present" }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let c = client(&server.uri(), "alice");
+    assert_eq!(
+        c.restart_from_stage(&build_url, "Deliver").await.unwrap(),
+        PostSubmission::Accepted
+    );
+    assert_eq!(
+        c.restart_from_stage(&build_url, "Bad").await.unwrap(),
+        PostSubmission::Rejected {
+            http_status: 200,
+            detail: Some("Stage Bad not present".to_string()),
+            kind: RejectionKind::HttpError,
+        }
+    );
+}
+
+#[tokio::test]
+async fn build_annotation_and_force_cancel_writes_reject_sso_and_html_redirects() {
+    let server = MockServer::start().await;
+    let build_url = format!("{}/job/app/3/", server.uri());
+    Mock::given(method("POST"))
+        .and(path("/job/app/3/toggleLogKeep"))
+        .respond_with(ResponseTemplate::new(302).insert_header(
+            "location",
+            "https://sso.corp.example/oauth2/authorize?state=1",
+        ))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/job/app/3/submitDescription"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/html; charset=utf-8")
+                .set_body_string("<!doctype html><html><body>Sign in</body></html>"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/job/app/3/term"))
+        .respond_with(
+            ResponseTemplate::new(302)
+                .insert_header("location", "/securityRealm/commenceLogin?from=/job/app/3/"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/job/app/3/restart/restartPipeline"))
+        .respond_with(ResponseTemplate::new(302).insert_header(
+            "location",
+            "https://sso.corp.example/login?token=secret-value",
+        ))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let c = client(&server.uri(), "alice");
+    assert_eq!(
+        c.toggle_keep_build(&build_url).await.unwrap_err().code,
+        ErrorCode::JenkinsLoginRedirect
+    );
+    assert_eq!(
+        c.set_build_description(&build_url, "release")
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::JenkinsLoginRedirect
+    );
+    assert_eq!(
+        c.term_build(&build_url).await.unwrap_err().code,
+        ErrorCode::JenkinsLoginRedirect
+    );
+    let restart = c.restart_from_stage(&build_url, "Deliver").await.unwrap();
+    assert_eq!(
+        restart,
+        PostSubmission::Rejected {
+            http_status: 302,
+            detail: Some("https://sso.corp.example/login".to_string()),
+            kind: RejectionKind::Redirect,
+        }
+    );
+}
+
+#[tokio::test]
+async fn find_restarted_build_anchors_stage_name_and_source_number() {
+    let server = MockServer::start().await;
+    let job_url = format!("{}/job/deploy/", server.uri());
+    Mock::given(method("GET"))
+        .and(path("/job/deploy/api/json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "builds": [
+                {
+                    "number": 5,
+                    "actions": [{
+                        "causes": [
+                            {
+                                "_class": "org.jenkinsci.plugins.pipeline.modeldefinition.causes.RestartDeclarativePipelineCause",
+                                "shortDescription": "Restarted from build #1, stage Test Integration"
+                            },
+                            { "_class": "hudson.model.Cause$UserIdCause", "userId": "alice" }
+                        ]
+                    }]
+                },
+                {
+                    "number": 4,
+                    "actions": [{
+                        "causes": [
+                            {
+                                "_class": "org.jenkinsci.plugins.pipeline.modeldefinition.causes.RestartDeclarativePipelineCause",
+                                "shortDescription": "Restarted from build #2, stage Phase #1"
+                            },
+                            { "_class": "hudson.model.Cause$UserIdCause", "userId": "alice" }
+                        ]
+                    }]
+                }
+            ]
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/queue/api/json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "items": []
+        })))
+        .mount(&server)
+        .await;
+
+    let c = client(&server.uri(), "alice");
+    assert!(
+        c.find_restarted_build(&job_url, 1, "Test", 3, 0)
+            .await
+            .unwrap()
+            .is_none(),
+        "stage prefix 'Test' must not match 'Test Integration'"
+    );
+    assert!(
+        c.find_restarted_build(&job_url, 1, "Phase #1", 3, 0)
+            .await
+            .unwrap()
+            .is_none(),
+        "#1 inside stage name must not match source build #1"
+    );
+}
+
+/// Drops every accepted connection immediately after reading a request so
+/// reqwest sees an abrupt EOF/reset. Returns `(base_url, post_count)`.
+async fn dropping_post_server() -> (String, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let posts = Arc::new(AtomicUsize::new(0));
+    let counter = posts.clone();
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let mut buffer = [0u8; 4096];
+            let read = socket.read(&mut buffer).await.unwrap_or(0);
+            if buffer[..read].starts_with(b"POST") {
+                counter.fetch_add(1, Ordering::SeqCst);
+            }
+            drop(socket);
+        }
+    });
+    (base, posts)
+}
+
+#[tokio::test]
+async fn non_idempotent_restart_and_toggle_keep_never_transport_retry() {
+    let (base, posts) = dropping_post_server().await;
+    let c = client_with_retries(&base, "alice", 2_000, 2, false);
+    let build_url = format!("{base}/job/deploy/1/");
+
+    let submission = c.restart_from_stage(&build_url, "Deliver").await.unwrap();
+    assert!(
+        matches!(submission, PostSubmission::Unconfirmed { .. }),
+        "{submission:?}"
+    );
+    assert_eq!(
+        posts.load(Ordering::SeqCst),
+        1,
+        "restart_from_stage must never retry a committed POST"
+    );
+
+    let err = c.toggle_keep_build(&build_url).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::JenkinsUnreachable);
+    assert_eq!(
+        posts.load(Ordering::SeqCst),
+        2,
+        "toggle_keep_build must never retry a non-idempotent toggle POST"
+    );
+}
+
+#[tokio::test]
+async fn restart_from_stage_treats_gateway_503_as_unconfirmed() {
+    let server = MockServer::start().await;
+    let build_url = format!("{}/job/deploy/1/", server.uri());
+    Mock::given(method("POST"))
+        .and(path("/job/deploy/1/restart/restartPipeline"))
+        .and(query_param("stageName", "Deliver"))
+        .respond_with(ResponseTemplate::new(503).set_body_string("Gateway unavailable"))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let submission = client(&server.uri(), "alice")
+        .restart_from_stage(&build_url, "Deliver")
+        .await
+        .unwrap();
+    assert!(
+        matches!(submission, PostSubmission::Unconfirmed { .. }),
+        "{submission:?}"
+    );
+}
+
+#[tokio::test]
+async fn find_restarted_build_matches_queued_item_above_baseline() {
+    let server = MockServer::start().await;
+    let job_url = format!("{}/job/deploy/", server.uri());
+    Mock::given(method("GET"))
+        .and(path("/job/deploy/api/json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "builds": []
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/queue/api/json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "items": [
+                {
+                    "id": 10,
+                    "task": { "url": format!("{}/job/deploy/", server.uri()) },
+                    "actions": [{
+                        "causes": [
+                            {
+                                "_class": "org.jenkinsci.plugins.pipeline.modeldefinition.causes.RestartDeclarativePipelineCause",
+                                "shortDescription": "Restarted from build #1, stage Deliver"
+                            },
+                            { "_class": "hudson.model.Cause$UserIdCause", "userId": "alice" }
+                        ]
+                    }]
+                },
+                {
+                    "id": 11,
+                    "task": { "url": format!("{}/job/other/", server.uri()) },
+                    "actions": [{
+                        "causes": [
+                            {
+                                "_class": "org.jenkinsci.plugins.pipeline.modeldefinition.causes.RestartDeclarativePipelineCause",
+                                "shortDescription": "Restarted from build #1, stage Deliver"
+                            },
+                            { "_class": "hudson.model.Cause$UserIdCause", "userId": "alice" }
+                        ]
+                    }]
+                },
+                {
+                    "id": 12,
+                    "task": { "url": format!("{}/job/deploy/", server.uri()) },
+                    "actions": [{
+                        "causes": [
+                            {
+                                "_class": "org.jenkinsci.plugins.pipeline.modeldefinition.causes.RestartDeclarativePipelineCause",
+                                "shortDescription": "Restarted from build #1, stage Deliver"
+                            },
+                            { "_class": "hudson.model.Cause$UserIdCause", "userId": "alice" }
+                        ]
+                    }]
+                }
+            ]
+        })))
+        .mount(&server)
+        .await;
+
+    let found = client(&server.uri(), "alice")
+        .find_restarted_build(&job_url, 1, "Deliver", 1, 10)
+        .await
+        .unwrap()
+        .expect("queued restart #12");
+    assert_eq!(found.queue_id, Some(12));
+    assert_eq!(
+        found.queue_url.as_deref(),
+        Some(format!("{}/queue/item/12/", server.uri()).as_str())
+    );
+}
+
+#[tokio::test]
+async fn cancel_force_escalates_stop_to_term_then_kill_through_the_cli() {
+    let server = MockServer::start().await;
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    let now = chrono::Utc::now().to_rfc3339();
+    std::fs::write(
+        config.join("update-state.json"),
+        format!(r#"{{"lastCheckedAt":"{now}","minAllowedFetchedAt":"{now}"}}"#),
+    )
+    .unwrap();
+
+    Mock::given(method("POST"))
+        .and(path("/job/stuck/9/stop"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/job/stuck/9/api/json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "number": 9,
+            "building": true,
+            "result": null
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/job/stuck/9/term"))
+        .respond_with(ResponseTemplate::new(202))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/job/stuck/9/kill"))
+        .respond_with(ResponseTemplate::new(202))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let build_url = format!("{}/job/stuck/9/", server.uri());
+    let output = tokio::task::spawn_blocking(move || {
+        let mut command = assert_cmd::Command::cargo_bin("jenkins-cli").unwrap();
+        command
+            .env_clear()
+            .env("HOME", home.path())
+            .env("USERPROFILE", home.path())
+            .env("NO_COLOR", "1")
+            .env("JENKINS_CLI_KEYRING_BACKEND", "null")
+            .env("JENKINS_CLI_CONFIG_DIR", config)
+            .env("JENKINS_URL", server.uri())
+            .env("JENKINS_USER", "alice")
+            .env("JENKINS_API_TOKEN", "secret-token")
+            .env("JENKINS_USE_CRUMB", "false");
+        if let Some(root) = std::env::var_os("SystemRoot") {
+            command.env("SystemRoot", root);
+        }
+        command
+            .args(["cancel", "--build-url", &build_url, "--force", "--json"])
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stdout={stdout} stderr={stderr}"
+    );
+    let doc: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(doc["ok"], true, "{doc}");
+    assert_eq!(doc["data"]["targetType"], "build");
+    assert_eq!(doc["data"]["buildNumber"], 9);
+    assert_eq!(doc["data"]["method"], "kill");
 }

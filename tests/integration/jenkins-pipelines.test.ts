@@ -6,6 +6,7 @@ import { post } from "./jenkins-rest";
 import {
   cliLogFiles,
   findJobCachePath,
+  integrationCliExecutable,
   integrationEnabled,
   integrationRuntimeDir,
   invokeCli,
@@ -18,6 +19,7 @@ import {
   runCliExpectFailure,
   observeInteractiveCli,
   splitLogLines,
+  startCli,
   waitForNewBuild,
   withCliHome,
 } from "./jenkins/harness";
@@ -3396,6 +3398,617 @@ describe.skipIf(!integrationEnabled)(
       } finally {
         rmSync(checkout, { recursive: true, force: true });
       }
+    }, 180_000);
+
+    test("restarts a Declarative Pipeline from a named stage and rejects invalid stages or Freestyle builds", async () => {
+      await withCliHome(async (home) => {
+        await runCli(home, ["list", "--refresh", "--json"]);
+
+        const initial = parseJson<{
+          data: { buildNumber: number; buildUrl: string; result: string };
+        }>(
+          await runCli(home, [
+            "build",
+            "--job",
+            "cli-declarative-restart",
+            "--without-params",
+            "--watch",
+            "--json",
+          ]),
+        );
+        expect(initial.data.result).toBe("SUCCESS");
+        const sourceNum = initial.data.buildNumber;
+
+        // Case-insensitive match against restartableStages (`deliver` -> `Deliver`).
+        const restarted = parseJson<{
+          data: {
+            source: { buildNumber: number };
+            stage: string;
+            target: { buildNumber: number; buildUrl: string };
+            result: string;
+          };
+        }>(
+          await runCli(home, [
+            "build",
+            "--job",
+            "cli-declarative-restart",
+            "--build",
+            String(sourceNum),
+            "--from-stage",
+            "deliver",
+            "--watch",
+            "--json",
+          ]),
+        );
+        expect(restarted.data.source.buildNumber).toBe(sourceNum);
+        expect(restarted.data.stage).toBe("Deliver");
+        expect(restarted.data.target.buildNumber).toBeGreaterThan(sourceNum);
+        expect(restarted.data.result).toBe("SUCCESS");
+
+        const logs = await runCli(home, [
+          "logs",
+          "--build-url",
+          restarted.data.target.buildUrl,
+          "--no-follow",
+          "--plain",
+        ]);
+        expect(logs.stdout).toContain("declarative-stage:deliver");
+        expect(logs.stdout).not.toContain("declarative-stage:prepare");
+
+        // Omitting --build defaults to lastCompletedBuild and --logs streams directly.
+        const defaultWithLogs = await runCli(home, [
+          "build",
+          "--job",
+          "cli-declarative-restart",
+          "--from-stage",
+          "Deliver",
+          "--logs",
+        ]);
+        expect(defaultWithLogs.exitCode).toBe(0);
+        expect(defaultWithLogs.stdout).toContain("declarative-stage:deliver");
+        expect(defaultWithLogs.stdout).not.toContain(
+          "declarative-stage:prepare",
+        );
+        expect(defaultWithLogs.output).toContain("finished: SUCCESS.");
+
+        // Unknown stage fails fast with exit 4 and lists restartable stages.
+        const missingStage = await runCliExpectFailure(home, [
+          "build",
+          "--job",
+          "cli-declarative-restart",
+          "--build",
+          String(sourceNum),
+          "--from-stage",
+          "NoSuchStage",
+          "--json",
+        ]);
+        expect(missingStage.exitCode).toBe(4);
+        const missingErr = JSON.parse(missingStage.stdout) as {
+          error: { code: string; hints: string[] };
+        };
+        expect(missingErr.error.code).toBe("RESTART_STAGE_NOT_FOUND");
+        expect(missingErr.error.hints.join("\n")).toContain("Prepare, Deliver");
+
+        // Non-declarative Freestyle build fails with RESTART_UNAVAILABLE (exit 4).
+        const freestyle = parseJson<{ data: { buildNumber: number } }>(
+          await runCli(home, [
+            "build",
+            "--job",
+            "cli-no-params",
+            "--without-params",
+            "--watch",
+            "--json",
+          ]),
+        );
+        const unavailable = await runCliExpectFailure(home, [
+          "build",
+          "--job",
+          "cli-no-params",
+          "--build",
+          String(freestyle.data.buildNumber),
+          "--from-stage",
+          "Prepare",
+          "--json",
+        ]);
+        expect(unavailable.exitCode).toBe(4);
+        expect(
+          (JSON.parse(unavailable.stdout) as { error: { code: string } }).error
+            .code,
+        ).toBe("RESTART_UNAVAILABLE");
+      });
+    }, 180_000);
+
+    test("streams live logs and exits with build result on build --logs", async () => {
+      await withCliHome(async (home) => {
+        await runCli(home, ["list", "--refresh", "--json"]);
+
+        const passed = await runCli(home, [
+          "build",
+          "--job",
+          "cli-no-params",
+          "--without-params",
+          "--logs",
+        ]);
+        expect(passed.exitCode).toBe(0);
+        expect(passed.stdout).toContain("no-params-success");
+        expect(passed.output).toContain("finished: SUCCESS.");
+
+        const failed = await runCliExpectFailure(home, [
+          "build",
+          "--job",
+          "cli-failure",
+          "--param",
+          "REASON=build-logs-check",
+          "--logs",
+        ]);
+        expect(failed.exitCode).toBe(1);
+        expect(failed.stdout).toContain("deliberate-failure:build-logs-check");
+        expect(failed.output).toContain("finished: FAILURE.");
+
+        // `build --rerun --logs` reuses the failed build's parameters and exits 1.
+        const rerunLogs = await runCliExpectFailure(home, [
+          "build",
+          "--job",
+          "cli-failure",
+          "--rerun",
+          "--logs",
+        ]);
+        expect(rerunLogs.exitCode).toBe(1);
+        expect(rerunLogs.stdout).toContain(
+          "deliberate-failure:build-logs-check",
+        );
+        expect(rerunLogs.output).toContain("finished: FAILURE.");
+      });
+    }, 120_000);
+
+    test("stops with exit 10 when build --watch or wait hits a pending Pipeline input with --stop-on-input", async () => {
+      await withCliHome(async (home) => {
+        await runCli(home, ["list", "--refresh", "--json"]);
+        let buildUrl: string | undefined;
+        try {
+          const pausedBuild = await invokeCli(home, [
+            "build",
+            "--job",
+            "cli-pipeline-input",
+            "--without-params",
+            "--watch",
+            "--stop-on-input",
+            "--json",
+          ]);
+          expect(pausedBuild.exitCode, pausedBuild.output).toBe(10);
+          const buildDoc = JSON.parse(pausedBuild.stdout) as {
+            ok: boolean;
+            data: {
+              buildUrl: string;
+              result: string;
+              pendingInputs: Array<{ id: string }>;
+            };
+          };
+          expect(buildDoc.ok).toBe(true);
+          expect(buildDoc.data.result).toBe("PAUSED_PENDING_INPUT");
+          expect(buildDoc.data.pendingInputs[0]?.id).toBe("ReleaseProd");
+          buildUrl = buildDoc.data.buildUrl;
+
+          const waitJson = await invokeCli(home, [
+            "wait",
+            "--build-url",
+            buildUrl,
+            "--stop-on-input",
+            "--json",
+          ]);
+          expect(waitJson.exitCode, waitJson.output).toBe(10);
+          const waitDoc = JSON.parse(waitJson.stdout) as {
+            ok: boolean;
+            data: {
+              result: string;
+              build: { building: boolean; pausedForInput?: boolean };
+              pendingInputs: Array<{ id: string }>;
+            };
+          };
+          expect(waitDoc.ok).toBe(true);
+          expect(waitDoc.data.result).toBe("PAUSED_PENDING_INPUT");
+          expect(waitDoc.data.build.building).toBe(true);
+          expect(waitDoc.data.build.pausedForInput).toBe(true);
+          expect(waitDoc.data.pendingInputs[0]?.id).toBe("ReleaseProd");
+
+          const waitText = await invokeCli(home, [
+            "wait",
+            "--build-url",
+            buildUrl,
+            "--stop-on-input",
+          ]);
+          expect(waitText.exitCode, waitText.output).toBe(10);
+          expect(waitText.output).toContain("PAUSED_PENDING_INPUT");
+          expect(waitText.output).toContain("jenkins-cli input approve");
+
+          // Without --stop-on-input, `wait` prints one deduplicated hint and
+          // finishes SUCCESS once the pending input is approved.
+          const waiting = startCli(home, [
+            "wait",
+            "--build-url",
+            buildUrl,
+            "--interval",
+            "300ms",
+          ]);
+          await waiting.waitForOutput("jenkins-cli input approve");
+          await Bun.sleep(700);
+          await runCli(home, [
+            "input",
+            "approve",
+            "--build-url",
+            buildUrl,
+            "--id",
+            "ReleaseProd",
+            "--yes",
+            "--json",
+          ]);
+          const completed = await waiting.finished;
+          expect(completed.exitCode, completed.output).toBe(0);
+          expect(completed.output).toContain("SUCCESS");
+          const hintOccurrences =
+            completed.stderr.split("jenkins-cli input approve").length - 1;
+          expect(hintOccurrences).toBe(1);
+          buildUrl = undefined;
+        } finally {
+          if (buildUrl) {
+            await invokeCli(home, [
+              "input",
+              "abort",
+              "--build-url",
+              buildUrl,
+              "--id",
+              "ReleaseProd",
+              "--yes",
+              "--json",
+            ]);
+            await invokeCli(home, ["wait", "--build-url", buildUrl, "--json"]);
+          }
+        }
+      });
+    }, 120_000);
+
+    test("annotates builds idempotently and cancels active work with --all and --force", async () => {
+      await withCliHome(async (home) => {
+        await runCli(home, ["list", "--refresh", "--json"]);
+
+        const built = parseJson<{ data: { buildNumber: number } }>(
+          await runCli(home, [
+            "build",
+            "--job",
+            "cli-no-params",
+            "--without-params",
+            "--watch",
+            "--json",
+          ]),
+        );
+        const num = String(built.data.buildNumber);
+
+        const annotated = parseJson<{
+          data: {
+            displayName: string;
+            description: string;
+            keepLog: boolean;
+          };
+        }>(
+          await runCli(home, [
+            "annotate",
+            "--job",
+            "cli-no-params",
+            "--build",
+            num,
+            "--keep",
+            "--name",
+            "v2.1.0-rc1",
+            "--description",
+            "Release candidate notes",
+            "--json",
+          ]),
+        );
+        expect(annotated.data).toMatchObject({
+          displayName: "v2.1.0-rc1",
+          description: "Release candidate notes",
+          keepLog: true,
+        });
+
+        // Second --keep must remain pinned instead of toggling keepLog off.
+        const keptAgain = parseJson<{ data: { keepLog: boolean } }>(
+          await runCli(home, [
+            "annotate",
+            "--job",
+            "cli-no-params",
+            "--build",
+            num,
+            "--keep",
+            "--json",
+          ]),
+        );
+        expect(keptAgain.data.keepLog).toBe(true);
+
+        // Setting --name alone preserves the existing description.
+        const renamed = parseJson<{
+          data: { displayName: string; description: string; keepLog: boolean };
+        }>(
+          await runCli(home, [
+            "annotate",
+            "--job",
+            "cli-no-params",
+            "--build",
+            num,
+            "--name",
+            "v2.1.0",
+            "--json",
+          ]),
+        );
+        expect(renamed.data).toMatchObject({
+          displayName: "v2.1.0",
+          description: "Release candidate notes",
+          keepLog: true,
+        });
+
+        // --no-keep unpins the build.
+        const unpinned = parseJson<{ data: { keepLog: boolean } }>(
+          await runCli(home, [
+            "annotate",
+            "--job",
+            "cli-no-params",
+            "--build",
+            num,
+            "--no-keep",
+            "--json",
+          ]),
+        );
+        expect(unpinned.data.keepLog).toBe(false);
+
+        // --description - reads multiline notes from stdin; empty strings clear fields.
+        const stdinChild = Bun.spawn({
+          cmd: [
+            integrationCliExecutable,
+            "annotate",
+            "--job",
+            "cli-no-params",
+            "--build",
+            num,
+            "--description",
+            "-",
+            "--json",
+          ],
+          env: {
+            ...process.env,
+            HOME: home,
+            NO_COLOR: "1",
+            JENKINS_CLI_KEYRING_BACKEND: "null",
+            JENKINS_CLI_CONFIG_DIR: join(home, ".config", "jenkins-cli"),
+            JENKINS_URL: jenkinsUrl!,
+            JENKINS_USER: process.env.JENKINS_INTEGRATION_USER!,
+            JENKINS_API_TOKEN: process.env.JENKINS_INTEGRATION_TOKEN!,
+          },
+          stdin: new Blob(["Line 1\nLine 2"]),
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        const [stdinExit, stdinStdout, stdinStderr] = await Promise.all([
+          stdinChild.exited,
+          new Response(stdinChild.stdout).text(),
+          new Response(stdinChild.stderr).text(),
+        ]);
+        expect(stdinExit, stdinStdout + stdinStderr).toBe(0);
+        expect(
+          (JSON.parse(stdinStdout) as { data: { description?: string } }).data
+            .description,
+        ).toBe("Line 1\nLine 2");
+
+        const cleared = parseJson<{
+          data: { displayName?: string; description?: string };
+        }>(
+          await runCli(home, [
+            "annotate",
+            "--job",
+            "cli-no-params",
+            "--build",
+            num,
+            "--name",
+            "",
+            "--description",
+            "",
+            "--json",
+          ]),
+        );
+        expect(cleared.data.displayName).toBe(`#${num}`);
+        expect(cleared.data.description).toBeUndefined();
+
+        // Missing build fails with BUILD_NOT_FOUND (exit 4).
+        const missingBuild = await runCliExpectFailure(home, [
+          "annotate",
+          "--job",
+          "cli-no-params",
+          "--build",
+          "999999",
+          "--keep",
+          "--json",
+        ]);
+        expect(missingBuild.exitCode).toBe(4);
+        expect(
+          (JSON.parse(missingBuild.stdout) as { error: { code: string } }).error
+            .code,
+        ).toBe("BUILD_NOT_FOUND");
+
+        // Read-only profile blocks annotate with exit 5 (use a separate home so
+        // the protected profile does not block subsequent writes in this test).
+        await withCliHome(async (protectedHome) => {
+          await writeProtectedProfile(protectedHome);
+          const blocked = await runCliExpectFailure(
+            protectedHome,
+            [
+              "annotate",
+              "--profile",
+              "release",
+              "--job",
+              "cli-no-params",
+              "--build",
+              num,
+              "--keep",
+              "--json",
+            ],
+            {
+              JENKINS_URL: undefined,
+              JENKINS_USER: undefined,
+              JENKINS_API_TOKEN: undefined,
+            },
+          );
+          expect(blocked.exitCode).toBe(5);
+          expect(
+            (JSON.parse(blocked.stdout) as { error: { code: string } }).error
+              .code,
+          ).toBe("PROFILE_PROTECTED");
+        });
+
+        // `cancel --all` cancels both a queued build and a running build of a job.
+        let startedQueueWait = false;
+        try {
+          const first = parseJson<{ data: { queueUrl?: string } }>(
+            await runCli(home, [
+              "build",
+              "--job",
+              "cli-queue-wait",
+              "--param",
+              "SLEEP=30",
+              "--param",
+              "EXIT_CODE=0",
+              "--json",
+            ]),
+          );
+          startedQueueWait = true;
+          expect(first.data.queueUrl).toBeString();
+          // Wait until build #1 is actively running before queuing #2.
+          await pollCli(
+            home,
+            ["status", "--job", "cli-queue-wait", "--json"],
+            (r) =>
+              r.exitCode === 0 &&
+              (
+                JSON.parse(r.stdout) as {
+                  data: { build?: { building: boolean } };
+                }
+              ).data.build?.building === true,
+            30_000,
+          );
+          await runCli(home, [
+            "build",
+            "--job",
+            "cli-queue-wait",
+            "--param",
+            "SLEEP=31",
+            "--param",
+            "EXIT_CODE=0",
+            "--json",
+          ]);
+          await pollCli(
+            home,
+            ["queue", "--job", "cli-queue-wait", "--json"],
+            (r) =>
+              r.exitCode === 0 &&
+              (JSON.parse(r.stdout) as { data: unknown[] }).data.length > 0,
+            15_000,
+          );
+
+          const cancelledAll = parseJson<{
+            data: {
+              cancelled: Array<{ targetType: string }>;
+            };
+          }>(
+            await runCli(home, [
+              "cancel",
+              "--job",
+              "cli-queue-wait",
+              "--all",
+              "--json",
+            ]),
+          );
+          const types = cancelledAll.data.cancelled.map((c) => c.targetType);
+          expect(types).toContain("queue");
+          expect(types).toContain("build");
+
+          // Wait for the stopped build to finish, then confirm --all on idle job succeeds with [].
+          await invokeCli(home, [
+            "wait",
+            "--job",
+            "cli-queue-wait",
+            "--timeout",
+            "30s",
+            "--json",
+          ]);
+          const idleAll = parseJson<{ data: { cancelled: unknown[] } }>(
+            await runCli(home, [
+              "cancel",
+              "--job",
+              "cli-queue-wait",
+              "--all",
+              "--json",
+            ]),
+          );
+          expect(idleAll.data.cancelled).toEqual([]);
+        } finally {
+          if (startedQueueWait) {
+            await invokeCli(home, [
+              "cancel",
+              "--job",
+              "cli-queue-wait",
+              "--all",
+              "--json",
+            ]);
+            await invokeCli(home, [
+              "wait",
+              "--job",
+              "cli-queue-wait",
+              "--timeout",
+              "30s",
+              "--json",
+            ]);
+          }
+        }
+
+        // `cancel --force` cleanly stops a running Pipeline build and handles /term availability.
+        await runCli(home, [
+          "build",
+          "--job",
+          "cli-restart-watch",
+          "--without-params",
+          "--json",
+        ]);
+        await pollCli(
+          home,
+          ["status", "--job", "cli-restart-watch", "--json"],
+          (r) =>
+            r.exitCode === 0 &&
+            (
+              JSON.parse(r.stdout) as {
+                data: { build?: { building: boolean } };
+              }
+            ).data.build?.building === true,
+          30_000,
+        );
+        const forced = parseJson<{
+          data: { targetType: string; method?: string };
+        }>(
+          await runCli(home, [
+            "cancel",
+            "--job",
+            "cli-restart-watch",
+            "--force",
+            "--json",
+          ]),
+        );
+        expect(forced.data.targetType).toBe("build");
+        expect(["stop", "term", "kill"]).toContain(forced.data.method ?? "");
+        await invokeCli(home, [
+          "wait",
+          "--job",
+          "cli-restart-watch",
+          "--timeout",
+          "30s",
+          "--json",
+        ]);
+      });
     }, 180_000);
   },
 );

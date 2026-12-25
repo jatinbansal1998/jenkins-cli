@@ -32,14 +32,14 @@ Examples:
   $0 auth logout --all --non-interactive
       Remove all locally stored credentials.
 
-Job selection (build, status, history, wait, logs, tests, artifacts, cancel, replay, input, job params, job config):
+Job selection (build, status, history, wait, logs, tests, artifacts, cancel, annotate, replay, input, job params, job config):
   [job-name]        Fuzzy match on job name or description (positional form)
   --job <text>      Fuzzy match on job name or description (uses the local job cache)
   --job-url <url>   Exact Jenkins job URL (skips the cache and search)
   The positional form and --job are equivalent; if both are passed, they must match.
   With no job argument or flag, an interactive job picker opens (requires a TTY).
 
-Exact build selection (build --rerun, status, wait, logs, tests, artifacts, cancel, replay, input):
+Exact build selection (build --rerun/--from-stage, status, wait, logs, tests, artifacts, cancel, annotate, replay, input):
   --build <n|alias> Positive build number, or one of lastSuccessful, lastStable,
                     lastFailed, lastCompleted; requires --job or --job-url
   --build-url <url> Complete numeric Jenkins build URL; cannot be combined with
@@ -52,14 +52,15 @@ Exact build selection (build --rerun, status, wait, logs, tests, artifacts, canc
 Scripting and AI agents:
   Pass --non-interactive to disable every prompt and fail fast; --json/--jsonl imply it.
   --json: list, job params, job config --apply, job create, build, status,
-          history, wait, tests, artifacts, cancel, queue, nodes, replay,
-          lint, input list/approve/abort,
+          history, wait, tests, artifacts, cancel, annotate, queue, nodes,
+          replay, lint, input list/approve/abort,
           auth status/list/current, update --check, and help.
   --jsonl: logs.
   Output lines are prefixed OK: (success), ERROR: (failure), HINT: (guidance).
-  Exit code is 0 on success and non-zero on any error. build --watch, wait,
-  and replay --follow exit 1 for FAILURE, 7 for UNSTABLE, 8 for ABORTED,
-  9 for NOT_BUILT; they and logs --follow exit 6 if Jenkins stays unavailable
+  Exit code is 0 on success and non-zero on any error. build --watch,
+  build --logs, wait, and replay --follow exit 1 for FAILURE, 7 for UNSTABLE,
+  8 for ABORTED, 9 for NOT_BUILT, and 10 for PAUSED_PENDING_INPUT (with
+  --stop-on-input); they and logs --follow exit 6 if Jenkins stays unavailable
   for 10 minutes. lint exits 1 for an invalid Jenkinsfile.
   Run "$0 help --full" to print every command's full option reference at once.
   Run "$0 help --json" for the same catalog as one JSON document.
@@ -102,13 +103,16 @@ Command-specific options:
     --job <text>           Job name or description
     --job-url <url>        Full Jenkins job URL
     --rerun                Rerun the last failed build (or --build/--build-url) with its recorded parameters
-    --build <n|alias>      Source build number or alias (with --rerun)
-    --build-url <url>      Full Jenkins build URL (with --rerun)
+    --from-stage <stage>   Restart a completed Declarative Pipeline from a named stage
+    --build <n|alias>      Source build number or alias (with --rerun or --from-stage)
+    --build-url <url>      Full Jenkins build URL (with --rerun or --from-stage)
     --branch <name>        Branch name to build
     --branch-param <name>  Parameter name for the branch [default: BRANCH]
     --param KEY=VALUE      Custom build parameter (repeatable)
     --without-params       Trigger without parameters (non-interactive only)
     --watch                Watch build status until completion [default: false]
+    --logs                 Stream console logs until completion; exit with build result
+    --stop-on-input        Stop watching and exit 10 when paused at an input step (with --watch)
     --interval <dur>       Watch polling interval (e.g. 2s, 1m) [default: {watch_interval}]
     --json                 Output one build receipt (implies non-interactive)
 
@@ -140,6 +144,7 @@ Command-specific options:
     --queue-url <url> Full Jenkins queue item URL
     --interval <dur>  Polling interval (e.g. 2s, 1m) [default: {watch_interval}]
     --timeout <dur>   Overall wait deadline (e.g. 30m, 2h); not the request timeout
+    --stop-on-input   Stop waiting and exit 10 when paused at an input step
     --json            Output a single JSON document (implies non-interactive)
 
   logs:
@@ -191,7 +196,20 @@ Command-specific options:
     --build <n|alias> Build number or alias such as lastSuccessful (with --job/--job-url)
     --build-url <url> Full Jenkins build URL
     --queue-url <url> Full Jenkins queue item URL
+    --force           Escalate a running build from /stop to /term and /kill
+    --all             Cancel every running and queued build for the selected job
     --json            Output one cancellation receipt
+
+  annotate:
+    [job-name]        Job name or description
+    --job <text>      Job name or description
+    --job-url <url>   Full Jenkins job URL
+    --build <n|alias> Build number or alias such as lastSuccessful (with --job/--job-url)
+    --build-url <url> Full Jenkins build URL
+    --name <text>     Set the build display name (empty string resets to #N)
+    --description <text> Set the build description (- reads stdin; empty clears)
+    --keep            Keep this build forever (--no-keep to allow log rotation)
+    --json            Output updated build metadata
 
   queue:
     --job <text>  Filter queued or running builds to a job name
@@ -292,12 +310,12 @@ Command-specific options:
                          read-only profile for this run only (never persisted)
     Make a profile read-only with "auth login --protected" (interactive login
     asks and defaults to no) or by setting "protected": true in the config file.
-    Blocked without the flag: build, build --rerun, cancel, job create,
-    job config --apply, rerun last build, replay, input approve/abort, and the
-    same actions reached from list/build/status/history menus. Everything that
-    only reads (list, job params, job config, status, wait, logs, tests,
-    history, queue, nodes, artifacts, replay --print-script, lint, input list,
-    auth) still works. A direct --url pointing
+    Blocked without the flag: build, build --rerun, build --from-stage, cancel,
+    annotate, job create, job config --apply, rerun last build, replay, input
+    approve/abort, and the same actions reached from list/build/status/history
+    menus. Everything that only reads (list, job params, job config, status,
+    wait, logs, tests, history, queue, nodes, artifacts, replay --print-script,
+    lint, input list, auth) still works. A direct --url pointing
     at a read-only profile's controller is read-only too. Blocked runs exit
     non-zero; with --json they emit one document with code PROFILE_PROTECTED.
 
