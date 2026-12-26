@@ -334,7 +334,7 @@ fn ensure_non_empty_query(query: &str) -> Result<&str, CliError> {
     if trimmed.is_empty() {
         return Err(CliError::usage(
             "Job name is required.",
-            "Pass --job <name> or use --job-url <url>.",
+            "Pass `--job <name>` or a Jenkins job URL.",
         ));
     }
     Ok(trimmed)
@@ -363,7 +363,7 @@ pub fn resolve_job_match(query: &str, jobs: &[JenkinsJob]) -> Result<JenkinsJob,
         format!("Job name is ambiguous for \"{trimmed}\"."),
         [
             format!("Options: {}", names.join(", ")),
-            "Pass `--job <exact name>` or `--job-url <url>`.".to_string(),
+            "Pass `--job <exact name>` or a Jenkins job URL.".to_string(),
         ],
     )
     .with_details(ErrorDetails::Candidates { candidates }))
@@ -387,7 +387,7 @@ pub fn resolve_job_candidates(
             hints.push(format!("Closest: {}.", names.join(", ")));
         }
         hints.push("Try a different description or run `jenkins-cli list --refresh`.".to_string());
-        hints.push("Or pass `--job-url` to skip cache matching.".to_string());
+        hints.push("Or pass the Jenkins job URL directly to skip cache matching.".to_string());
         return Err(CliError::new(
             ErrorCode::JobNotFound,
             format!("No jobs match \"{trimmed}\"."),

@@ -271,7 +271,7 @@ async fn resolve_restart_source(
                     ErrorCode::NoCompletedBuild,
                     format!("No completed builds found for {}.", target.job_label),
                     vec![
-                        "Run a Declarative Pipeline build to completion first, or pass --build <number> or --build-url <url>."
+                        "Run a Declarative Pipeline build to completion first, or pass --build <number> or a Jenkins build URL."
                             .to_string(),
                     ],
                 ));
@@ -368,7 +368,7 @@ fn unknown_outcome_error(reason: &str, source: &RestartSource, stage: &str) -> C
             source.job_label, source.build_number
         ),
         vec![format!(
-            "No restarted build appeared within {}s, but Jenkins may still start one. Check before retrying: jenkins-cli history --job-url {}",
+            "No restarted build appeared within {}s, but Jenkins may still start one. Check before retrying: jenkins-cli history {}",
             LOCATE_TIMEOUT_MS / 1000,
             source.job_url
         )],
@@ -380,7 +380,7 @@ fn not_found_to_follow(source: &RestartSource) -> CliError {
         ErrorCode::NoActiveBuild,
         "The restarted build cannot be followed because it was not found.",
         vec![format!(
-            "Find it with: jenkins-cli history --job-url {}",
+            "Find it with: jenkins-cli history {}",
             source.job_url
         )],
     )
@@ -397,7 +397,7 @@ fn print_restart_result(source: &RestartSource, stage: &str, started: Option<&Tr
         print_ok(&format!("Build queued at {queue_url}."));
     } else {
         print_warning(&format!(
-            "Jenkins accepted the restart, but its build did not appear within {}s. Find it with: jenkins-cli history --job-url {}",
+            "Jenkins accepted the restart, but its build did not appear within {}s. Find it with: jenkins-cli history {}",
             LOCATE_TIMEOUT_MS / 1000,
             source.job_url
         ));

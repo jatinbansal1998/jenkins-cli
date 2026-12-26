@@ -285,7 +285,7 @@ context. `JENKINS_HTTP_ERROR` carries the response status as `httpStatus`.
     "message": "Job name is ambiguous for \"deploy\".",
     "hints": [
       "Options: team/deploy-api, team/deploy-web",
-      "Pass `--job <exact name>` or `--job-url <url>`."
+      "Pass `--job <exact name>` or a Jenkins job URL."
     ],
     "details": {
       "candidates": [

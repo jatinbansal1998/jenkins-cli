@@ -530,13 +530,13 @@ fn pending_input_hint(build_url: &str, actions: &[PendingInputAction]) -> String
             };
             match only.parameters.as_deref() {
                 Some([]) => format!(
-                    "Build is paused at {desc}. Approve with: jenkins-cli input approve --build-url {quoted_url} --id {quoted_id} --yes"
+                    "Build is paused at {desc}. Approve with: jenkins-cli input approve {quoted_url} --id {quoted_id} --yes"
                 ),
                 Some(_) => format!(
-                    "Build is paused at {desc} (requires parameters). Approve in Jenkins or abort with: jenkins-cli input abort --build-url {quoted_url} --id {quoted_id} --yes"
+                    "Build is paused at {desc} (requires parameters). Approve in Jenkins or abort with: jenkins-cli input abort {quoted_url} --id {quoted_id} --yes"
                 ),
                 None => format!(
-                    "Build is paused at {desc} (parameter details unavailable). Approve in Jenkins or abort with: jenkins-cli input abort --build-url {quoted_url} --id {quoted_id} --yes"
+                    "Build is paused at {desc} (parameter details unavailable). Approve in Jenkins or abort with: jenkins-cli input abort {quoted_url} --id {quoted_id} --yes"
                 ),
             }
         }
@@ -547,12 +547,12 @@ fn pending_input_hint(build_url: &str, actions: &[PendingInputAction]) -> String
                 .collect::<Vec<_>>()
                 .join(", ");
             format!(
-                "Build is paused with {} pending inputs ({ids}). Inspect with: jenkins-cli input list --build-url {quoted_url}",
+                "Build is paused with {} pending inputs ({ids}). Inspect with: jenkins-cli input list {quoted_url}",
                 many.len()
             )
         }
         _ => format!(
-            "Build is paused waiting for Pipeline input. Inspect with: jenkins-cli input list --build-url {quoted_url}"
+            "Build is paused waiting for Pipeline input. Inspect with: jenkins-cli input list {quoted_url}"
         ),
     }
 }

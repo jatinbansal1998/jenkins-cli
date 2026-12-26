@@ -334,7 +334,7 @@ pub fn auto_select_non_interactive(
 
 fn missing_job(detail: Option<String>) -> CliError {
     let mut hints: Vec<String> = detail.into_iter().collect();
-    hints.push("Pass --job <name> or use --job-url <url>.".to_string());
+    hints.push("Pass `--job <name>` or a Jenkins job URL.".to_string());
     CliError::usage("Missing required --job.", hints)
 }
 
@@ -366,7 +366,7 @@ fn ambiguous_inferred_error(ranked: &RankedInference, branch: &str) -> CliError 
         message,
         [
             format!("Options: {}", described.join(", ")),
-            "Pass `--job <exact name>` or `--job-url <url>`.".to_string(),
+            "Pass `--job <exact name>` or a Jenkins job URL.".to_string(),
         ],
     )
     .with_details(ErrorDetails::Candidates { candidates })

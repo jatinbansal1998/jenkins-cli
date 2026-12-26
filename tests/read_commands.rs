@@ -1307,7 +1307,7 @@ async fn positional_resource_urls_auto_detect_kind_resolve_profiles_and_reject_c
             String::from_utf8_lossy(&out.stderr)
         );
         assert!(
-            combined.contains("--queue-url is not supported by this command."),
+            combined.contains("Queue item URLs are not supported by this command."),
             "args={args:?}: {combined}"
         );
     }
@@ -1338,7 +1338,7 @@ async fn positional_resource_urls_auto_detect_kind_resolve_profiles_and_reject_c
     assert_eq!(plain_build.status.code(), Some(2));
     assert!(
         String::from_utf8_lossy(&plain_build.stdout)
-            .contains("--build and --build-url require --rerun or --from-stage.")
+            .contains("A build URL requires --rerun or --from-stage.")
     );
 
     for args in [
@@ -1353,4 +1353,95 @@ async fn positional_resource_urls_auto_detect_kind_resolve_profiles_and_reject_c
             "args={args:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn view_prefixed_job_urls_cancel_matching_queued_builds() {
+    let server = MockServer::start().await;
+    let uri = server.uri();
+
+    Mock::given(method("GET"))
+        .and(path("/crumbIssuer/api/json"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/queue/api/json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "items": [
+                {
+                    "id": 9,
+                    "url": "queue/item/9/",
+                    "cancelled": false,
+                    "task": {
+                        "name": "api",
+                        "url": format!("{uri}/job/api/")
+                    }
+                }
+            ]
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/job/api/api/json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "_class": "hudson.model.FreeStyleProject",
+            "name": "api",
+            "fullName": "api",
+            "url": format!("{uri}/job/api/"),
+            "lastBuild": null,
+            "builds": []
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/queue/item/9/api/json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": 9,
+            "cancelled": false,
+            "task": {
+                "name": "api",
+                "url": format!("{uri}/job/api/")
+            }
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/queue/cancelItem"))
+        .and(query_param("id", "9"))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(2)
+        .mount(&server)
+        .await;
+
+    let home = TempDir::new().unwrap();
+    let view_job_url = format!("{uri}/view/All/job/api/");
+
+    let cancel_all = cli(&home, &server)
+        .args(["cancel", &view_job_url, "--all", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        cancel_all.status.success(),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&cancel_all.stdout),
+        String::from_utf8_lossy(&cancel_all.stderr)
+    );
+    let doc: serde_json::Value = serde_json::from_slice(&cancel_all.stdout).unwrap();
+    assert_eq!(doc["data"]["jobUrl"], format!("{uri}/job/api/"));
+    assert_eq!(doc["data"]["cancelled"].as_array().unwrap().len(), 1);
+    assert_eq!(doc["data"]["cancelled"][0]["targetType"], "queue");
+
+    let cancel_one = cli(&home, &server)
+        .args(["cancel", &view_job_url, "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        cancel_one.status.success(),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&cancel_one.stdout),
+        String::from_utf8_lossy(&cancel_one.stderr)
+    );
+    let one_doc: serde_json::Value = serde_json::from_slice(&cancel_one.stdout).unwrap();
+    assert_eq!(one_doc["data"]["targetType"], "queue");
 }

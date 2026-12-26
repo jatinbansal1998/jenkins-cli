@@ -200,9 +200,9 @@ async fn run_cancel_all(
         || target_args.queue_url.is_some();
     if has_specific {
         return Err(CliError::usage(
-            "--all cancels all active builds of a job and cannot be combined with --build, --build-url, or --queue-url.",
+            "--all cancels all active builds of a job and cannot be combined with a build/queue URL or --build.",
             vec![
-                "Pass a job name or --job-url with --all, or drop --all to cancel one target."
+                "Pass a job name or Jenkins job URL with --all, or drop --all to cancel one target."
                     .to_string(),
             ],
         ));

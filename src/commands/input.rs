@@ -409,7 +409,7 @@ async fn resolve_input_build(
             return Err(CliError::usage(
                 "Queue items cannot have pending inputs.",
                 vec![
-                    "Wait for the build to start, then target it with --build or --build-url."
+                    "Wait for the build to start, then pass its build URL or --build <number>."
                         .to_string(),
                 ],
             ));
@@ -446,7 +446,7 @@ async fn resolve_input_build(
                 "Unexpected Jenkins response while trying to resolve the latest build of {}: invalid build number.",
                 job.job_label
             ),
-            vec!["Retry with an explicit --build or --build-url.".to_string()],
+            vec!["Retry with a Jenkins build URL or --build <number>.".to_string()],
         ));
     }
     Ok(InputBuild {

@@ -159,7 +159,7 @@ describe.skipIf(!integrationEnabled)(
             message: 'Job name is ambiguous for "cli-candidate".',
             hints: [
               "Options: team/cli-candidate-api, team/cli-candidate-web",
-              "Pass `--job <exact name>` or `--job-url <url>`.",
+              "Pass `--job <exact name>` or a Jenkins job URL.",
             ],
             details: {
               candidates: [

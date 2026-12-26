@@ -135,8 +135,13 @@ pub async fn run(
     }
     let has_build_selector = args.build.build.is_some() || target_args.build_url.is_some();
     if !args.rerun && !has_from_stage && has_build_selector {
+        let message = if args.build.build.is_none() && args.build_url.build_url.is_none() {
+            "A build URL requires --rerun or --from-stage."
+        } else {
+            "--build and --build-url require --rerun or --from-stage."
+        };
         return Err(CliError::usage(
-            "--build and --build-url require --rerun or --from-stage.",
+            message,
             vec![
                 "Pass --rerun to rebuild a past build with its recorded parameters, or --from-stage <stage> to restart a Declarative Pipeline from a stage."
                     .to_string(),
@@ -1059,9 +1064,8 @@ fn non_interactive_build_command(tip: &BuildTip) -> String {
     let mut parts = vec![
         SCRIPT_NAME.to_string(),
         "build".to_string(),
-        "--non-interactive".to_string(),
-        "--job-url".to_string(),
         shell_escape(tip.job_url),
+        "--non-interactive".to_string(),
     ];
     let branch = tip.branch.trim();
     if tip.default_branch || branch.is_empty() {
@@ -1194,13 +1198,13 @@ mod tests {
         };
         assert_eq!(
             non_interactive_build_command(&tip("BRANCH")),
-            "jenkins-cli build --non-interactive --job-url 'https://ci.example/job/app/' \
+            "jenkins-cli build 'https://ci.example/job/app/' --non-interactive \
              --branch 's3cr3t-or-branch' --param 'API_TOKEN=<redacted>' --param 'ENV=prod'"
         );
         // A branch parameter defined as a password is redacted like any other.
         assert_eq!(
             non_interactive_build_command(&tip("DEPLOY_KEY")),
-            "jenkins-cli build --non-interactive --job-url 'https://ci.example/job/app/' \
+            "jenkins-cli build 'https://ci.example/job/app/' --non-interactive \
              --branch '<redacted>' --branch-param 'DEPLOY_KEY' \
              --param 'API_TOKEN=<redacted>' --param 'ENV=prod'"
         );

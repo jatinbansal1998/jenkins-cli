@@ -161,10 +161,7 @@ impl PipelineLogResolver {
         CliError::new(
             ErrorCode::PipelineStageLogUnavailable,
             message,
-            format!(
-                "Run logs --build-url {} without --stage or --failed.",
-                self.build_url
-            ),
+            format!("Run logs {} without --stage or --failed.", self.build_url),
         )
     }
 

@@ -99,6 +99,41 @@ fn is_ascii_digits(segment: &str) -> bool {
     !segment.is_empty() && segment.bytes().all(|byte| byte.is_ascii_digit())
 }
 
+/// Strips `/view/<name>` pairs that appear before the first `/job/` segment
+/// (e.g. `/jenkins/view/All/job/api/42` -> `/jenkins/job/api/42`) so
+/// browser-copied view URLs match Jenkins' canonical job URLs in queue and
+/// running-build comparisons.
+pub fn strip_view_prefix_before_job(path: &str) -> String {
+    let trimmed = path.trim_matches('/');
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let segs: Vec<&str> = trimmed.split('/').collect();
+    if segs.iter().any(|s| s.is_empty()) {
+        return path.trim_end_matches('/').to_string();
+    }
+    let mut out = Vec::with_capacity(segs.len());
+    let mut i = 0usize;
+    let mut stripped_any = false;
+    while i < segs.len() {
+        if segs[i] == "view" && i + 1 < segs.len() {
+            stripped_any = true;
+            i += 2;
+            continue;
+        }
+        if segs[i] == "job" {
+            if !stripped_any {
+                return path.trim_end_matches('/').to_string();
+            }
+            out.extend_from_slice(&segs[i..]);
+            return format!("/{}", out.join("/"));
+        }
+        out.push(segs[i]);
+        i += 1;
+    }
+    path.trim_end_matches('/').to_string()
+}
+
 pub fn normalize_job_url(value: &str) -> String {
     value.trim().trim_end_matches('/').to_string()
 }
@@ -340,6 +375,32 @@ mod tests {
         assert!(!looks_like_http_url("api"));
         assert!(!looks_like_http_url("ftp://ci.example.com/job/api/"));
         assert!(!looks_like_http_url("日本語"));
+
+        assert_eq!(
+            strip_view_prefix_before_job("/view/All/job/api/"),
+            "/job/api"
+        );
+        assert_eq!(
+            strip_view_prefix_before_job("/jenkins/view/All/job/api/42/"),
+            "/jenkins/job/api/42"
+        );
+        assert_eq!(
+            strip_view_prefix_before_job("/view/queue/job/api/42/"),
+            "/job/api/42"
+        );
+        assert_eq!(
+            strip_view_prefix_before_job("/view/job/job/api/"),
+            "/job/api"
+        );
+        assert_eq!(
+            strip_view_prefix_before_job("/view/Outer/view/Inner/job/api/"),
+            "/job/api"
+        );
+        assert_eq!(
+            strip_view_prefix_before_job("/jenkins/job/team/job/view/42/"),
+            "/jenkins/job/team/job/view/42"
+        );
+        assert_eq!(strip_view_prefix_before_job("/view/All/"), "/view/All");
     }
 
     #[test]

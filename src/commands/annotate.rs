@@ -119,7 +119,7 @@ async fn resolve_annotate_target(
                     ErrorCode::NoBuilds,
                     format!("No builds found for {}.", target.job_label),
                     vec![
-                        "Trigger a build first, or pass --build <number> or --build-url <url>."
+                        "Trigger a build first, or pass --build <number> or a Jenkins build URL."
                             .to_string(),
                     ],
                 ));

@@ -288,7 +288,7 @@ fn no_builds_error(job_label: &str) -> CliError {
     CliError::new(
         ErrorCode::NoBuilds,
         format!("No builds found for {job_label}."),
-        vec!["Trigger a build first, or pass --build <number> or --build-url <url>.".to_string()],
+        vec!["Trigger a build first, or pass --build <number> or a Jenkins build URL.".to_string()],
     )
 }
 
