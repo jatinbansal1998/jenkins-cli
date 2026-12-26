@@ -1356,67 +1356,10 @@ impl JenkinsClient {
         after_build_number: i64,
         after_queue_id: i64,
     ) -> Result<Option<TriggerBuildResult>, CliError> {
-        let builds: ApiBuildsResponse = self
-            .http
-            .get_json(
-                &tree_url(
-                    job_url,
-                    &format!("builds[number,actions[causes[{REPLAY_CAUSE_FIELDS}]]]{{0,{REPLAY_SEARCH_DEPTH}}}"),
-                ),
-                "list build history",
-            )
-            .await?;
-        let started = builds
-            .builds
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|b| {
-                let n = b.number.filter(|&n| n > 0 && n > after_build_number)?;
-                is_replay_by(b.actions.as_deref(), source_build_number, &self.user).then_some(n)
-            })
-            .min();
-        if let Some(number) = started {
-            return Ok(Some(TriggerBuildResult {
-                job_url: Some(job_url.to_string()),
-                build_url: Some(build_url_for(job_url, number)),
-                build_number: Some(number),
-                ..TriggerBuildResult::default()
-            }));
-        }
-        let queue: ApiQueueItemsResponse = self
-            .http
-            .get_json(
-                &self.with_base(&format!(
-                    "queue/api/json?tree=items[id,task[url],actions[causes[{REPLAY_CAUSE_FIELDS}]]]"
-                )),
-                "list queue items",
-            )
-            .await?;
-        let job_path = url_path(job_url, None);
-        let queued = queue
-            .items
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|item| {
-                let id = item.id.filter(|&id| id > after_queue_id)?;
-                let same_job = job_path.is_some()
-                    && item
-                        .task
-                        .as_ref()
-                        .and_then(|t| t.url.as_deref())
-                        .map(|u| self.resolve_url(u))
-                        .and_then(|u| url_path(&u, None))
-                        == job_path;
-                (same_job && is_replay_by(item.actions.as_deref(), source_build_number, &self.user))
-                    .then_some(id)
-            })
-            .max();
-        Ok(queued.map(|id| TriggerBuildResult {
-            job_url: Some(job_url.to_string()),
-            queue_url: Some(self.with_base(&format!("queue/item/{id}/"))),
-            queue_id: Some(id),
-            ..TriggerBuildResult::default()
-        }))
+        self.find_caused_build(job_url, after_build_number, after_queue_id, |actions| {
+            is_replay_by(actions, source_build_number, &self.user)
+        })
+        .await
     }
 
     pub async fn get_restart_info(&self, build_url: &str) -> Result<RestartInfo, CliError> {
@@ -1568,6 +1511,19 @@ impl JenkinsClient {
         after_build_number: i64,
         after_queue_id: i64,
     ) -> Result<Option<TriggerBuildResult>, CliError> {
+        self.find_caused_build(job_url, after_build_number, after_queue_id, |actions| {
+            is_restart_from_stage_by(actions, source_build_number, stage_name, &self.user)
+        })
+        .await
+    }
+
+    async fn find_caused_build(
+        &self,
+        job_url: &str,
+        after_build_number: i64,
+        after_queue_id: i64,
+        matches_cause: impl Fn(Option<&[ApiBuildAction]>) -> bool,
+    ) -> Result<Option<TriggerBuildResult>, CliError> {
         let builds: ApiBuildsResponse = self
             .http
             .get_json(
@@ -1586,13 +1542,7 @@ impl JenkinsClient {
             .into_iter()
             .filter_map(|b| {
                 let n = b.number.filter(|&n| n > 0 && n > after_build_number)?;
-                is_restart_from_stage_by(
-                    b.actions.as_deref(),
-                    source_build_number,
-                    stage_name,
-                    &self.user,
-                )
-                .then_some(n)
+                matches_cause(b.actions.as_deref()).then_some(n)
             })
             .min();
         if let Some(number) = started {
@@ -1627,14 +1577,7 @@ impl JenkinsClient {
                         .map(|u| self.resolve_url(u))
                         .and_then(|u| url_path(&u, None))
                         == job_path;
-                (same_job
-                    && is_restart_from_stage_by(
-                        item.actions.as_deref(),
-                        source_build_number,
-                        stage_name,
-                        &self.user,
-                    ))
-                .then_some(id)
+                (same_job && matches_cause(item.actions.as_deref())).then_some(id)
             })
             .max();
         Ok(queued.map(|id| TriggerBuildResult {

@@ -1,13 +1,13 @@
 //! `replay`: run a Pipeline build again with edited scripts.
 
-use std::time::{Duration, Instant};
-
 use indexmap::IndexMap;
 use serde::Serialize;
 
 use super::logs::{DEFAULT_LOG_POLL_MS, follow_build, wait_for_queued_build};
 use super::wait::{WaitOptions, wait_for_build};
-use super::{build_target_selector, open_session, read_path_or_stdin};
+use super::{
+    LOCATE_TIMEOUT_MS, build_target_selector, locate_caused_build, open_session, read_path_or_stdin,
+};
 use crate::cli::args::GlobalArgs;
 use crate::cli::commands::ReplayArgs;
 use crate::config::resolve::assert_protected_mutation_allowed;
@@ -21,9 +21,6 @@ use crate::output::{emit_json_success, print_ok, print_warning, write_stdout};
 use crate::session::{OutputMode, Session};
 use crate::targets::{ResolvedTarget, SelectorArgs, resolve_build_selector};
 use crate::watch::follow::FollowTarget;
-
-const LOCATE_TIMEOUT_MS: u64 = 10_000;
-const LOCATE_POLL_MS: u64 = 500;
 
 struct ReplayTarget {
     job_url: String,
@@ -229,8 +226,15 @@ async fn submit_replay(
     {
         return Err(rejection_error(*http_status, detail.as_deref(), &source));
     }
-    let started =
-        locate_replayed_build(session, &source, after_build_number, after_queue_id).await?;
+    let started = locate_caused_build(|| {
+        client.find_replayed_build(
+            &source.job_url,
+            source.build_number,
+            after_build_number,
+            after_queue_id,
+        )
+    })
+    .await?;
     if started.is_none() {
         match &submission {
             PostSubmission::Accepted => {}
@@ -321,30 +325,6 @@ fn loaded_script<'a>(
             format!("Loaded scripts: {}.", names.join(", "))
         }],
     ))
-}
-
-async fn locate_replayed_build(
-    session: &Session,
-    source: &ReplayTarget,
-    after_build_number: i64,
-    after_queue_id: i64,
-) -> Result<Option<TriggerBuildResult>, CliError> {
-    let deadline = Instant::now() + Duration::from_millis(LOCATE_TIMEOUT_MS);
-    loop {
-        let found = session
-            .client
-            .find_replayed_build(
-                &source.job_url,
-                source.build_number,
-                after_build_number,
-                after_queue_id,
-            )
-            .await?;
-        if found.is_some() || Instant::now() >= deadline {
-            return Ok(found);
-        }
-        tokio::time::sleep(Duration::from_millis(LOCATE_POLL_MS)).await;
-    }
 }
 
 fn rejection_error(http_status: u16, detail: Option<&str>, source: &ReplayTarget) -> CliError {
