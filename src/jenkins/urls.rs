@@ -30,14 +30,12 @@ pub fn looks_like_http_url(value: &str) -> bool {
 /// parameters, fragments, empty interior path segments, and non-resource paths.
 pub fn classify_jenkins_url(raw: &str) -> Option<JenkinsUrlKind> {
     let parsed = url::Url::parse(raw.trim()).ok()?;
-    let has_query = parsed.query().is_some_and(|q| !q.is_empty());
-    let has_fragment = parsed.fragment().is_some_and(|f| !f.is_empty());
     if !matches!(parsed.scheme(), "http" | "https")
         || parsed.host_str().is_none()
         || !parsed.username().is_empty()
         || parsed.password().is_some()
-        || has_query
-        || has_fragment
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
     {
         return None;
     }
@@ -62,10 +60,25 @@ pub fn classify_jenkins_url(raw: &str) -> Option<JenkinsUrlKind> {
     }
 
     // `.../job/<name>(/job/<name>)*` or `.../job/<name>(/job/<name>)*/<digits>`
-    let first_job = segs.iter().position(|&seg| seg == "job")?;
-    if segs[..first_job].contains(&"queue") {
-        return None;
+    // Step over `/view/<name>` pairs so view names like `queue` or `job` are
+    // not treated as resource markers.
+    let mut prefix_cursor = 0usize;
+    let mut first_job = None;
+    while prefix_cursor < segs.len() {
+        if segs[prefix_cursor] == "view" && prefix_cursor + 1 < segs.len() {
+            prefix_cursor += 2;
+            continue;
+        }
+        if segs[prefix_cursor] == "queue" {
+            return None;
+        }
+        if segs[prefix_cursor] == "job" {
+            first_job = Some(prefix_cursor);
+            break;
+        }
+        prefix_cursor += 1;
     }
+    let first_job = first_job?;
     let mut cursor = first_job;
     let mut job_count = 0usize;
     while cursor + 1 < segs.len() && segs[cursor] == "job" {
@@ -245,6 +258,8 @@ mod tests {
             "https://ci.example.com/jenkins/job/team/job/api/42/",
             "https://ci.example.com/ci/sub/job/api/42",
             "https://ci.example.com/jenkins/view/All/job/api/42/",
+            "https://ci.example.com/view/queue/job/api/42/",
+            "https://ci.example.com/view/job/job/api/42/",
             "https://ci.example.com/job/42/1/",
             "https://ci.example.com/job/team/job/42/99/",
             "https://ci.example.com/job/job/5/",
@@ -308,7 +323,9 @@ mod tests {
             "https://ci.example.com/job/api/queue/item/42/",
             "https://ci.example.com/queue/job/api/",
             "https://ci.example.com/job/api/42/?x=1",
+            "https://ci.example.com/job/api/42/?",
             "https://ci.example.com/job/api/42/#frag",
+            "https://ci.example.com/job/api/42/#",
             "https://user:pass@ci.example.com/job/api/42/",
             "ftp://ci.example.com/job/api/42/",
             "https://",

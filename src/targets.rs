@@ -457,6 +457,7 @@ pub struct RawTargetArgs<'a> {
     pub positional: Option<&'a str>,
     pub job: Option<&'a str>,
     pub job_url: Option<&'a str>,
+    pub build: Option<&'a str>,
     pub build_url: Option<&'a str>,
     pub queue_url: Option<&'a str>,
 }
@@ -523,6 +524,7 @@ pub fn resolve_target_args(
 
         let has_job = raw.job.is_some();
         let has_job_url = raw.job_url.is_some();
+        let has_build = raw.build.is_some();
         let has_build_url = raw.build_url.is_some();
         let has_queue_url = raw.queue_url.is_some();
 
@@ -569,6 +571,11 @@ pub fn resolve_target_args(
                         "When --build-url is provided, do not pass --job or --job-url.",
                     ));
                 }
+                if has_build {
+                    return Err(invalid_selector(
+                        "When --build-url is provided, do not pass --build.",
+                    ));
+                }
                 if policy == TargetPolicy::JobOnly {
                     let mut hints = vec![
                         "Pass a Jenkins job URL (for example, https://jenkins.example.com/job/api/) or a job name."
@@ -602,6 +609,11 @@ pub fn resolve_target_args(
                 if has_job || has_job_url {
                     return Err(invalid_selector(
                         "When --queue-url is provided, do not pass --job or --job-url.",
+                    ));
+                }
+                if has_build {
+                    return Err(invalid_selector(
+                        "Provide either --build or --queue-url, not both.",
                     ));
                 }
                 if policy != TargetPolicy::Any {
@@ -1152,38 +1164,34 @@ mod tests {
         .unwrap();
         assert!(validate_selector_combinations(&job_with_build, false).is_ok());
 
+        // Positional build/queue URL + `--build` is rejected immediately in resolve_target_args.
         let build_with_build = resolve_target_args(
             RawTargetArgs {
                 positional: Some("https://ci/job/42/1/"),
+                build: Some("5"),
                 ..RawTargetArgs::default()
             },
             TargetPolicy::BuildOrJob,
         )
-        .unwrap()
-        .into_selector(Some("5"))
-        .unwrap();
+        .unwrap_err();
+        assert_eq!(build_with_build.code, ErrorCode::InvalidBuildSelector);
         assert_eq!(
-            validate_selector_combinations(&build_with_build, false)
-                .unwrap_err()
-                .message,
+            build_with_build.message,
             "When --build-url is provided, do not pass --build."
         );
 
-        let mut queue_with_build = resolve_target_args(
+        let queue_with_build = resolve_target_args(
             RawTargetArgs {
                 positional: Some("https://ci/queue/item/9/"),
+                build: Some("5"),
                 ..RawTargetArgs::default()
             },
             TargetPolicy::Any,
         )
-        .unwrap()
-        .into_selector(Some("5"))
-        .unwrap();
-        queue_with_build.allow_queue = true;
+        .unwrap_err();
+        assert_eq!(queue_with_build.code, ErrorCode::InvalidBuildSelector);
         assert_eq!(
-            validate_selector_combinations(&queue_with_build, false)
-                .unwrap_err()
-                .message,
+            queue_with_build.message,
             "Provide either --build or --queue-url, not both."
         );
     }

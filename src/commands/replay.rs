@@ -54,6 +54,7 @@ struct ReplayReceipt {
 pub async fn run(ctx: &Context, global: &GlobalArgs, args: &ReplayArgs) -> Result<u8, CliError> {
     let target_args = resolve_command_target(
         &args.target.job,
+        args.target.build.build.as_deref(),
         args.target.build_url.build_url.as_deref(),
         None,
         TargetPolicy::BuildOrJob,

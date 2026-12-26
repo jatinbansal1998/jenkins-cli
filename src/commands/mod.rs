@@ -160,6 +160,7 @@ pub fn open_session_for_target(
 /// `--queue-url` flags under `policy`.
 pub fn resolve_command_target(
     job: &JobArgs,
+    build: Option<&str>,
     build_url: Option<&str>,
     queue_url: Option<&str>,
     policy: TargetPolicy,
@@ -169,6 +170,7 @@ pub fn resolve_command_target(
             positional: job.job_name.as_deref(),
             job: job.job.as_deref(),
             job_url: job.job_url.as_deref(),
+            build,
             build_url,
             queue_url,
         },
@@ -195,7 +197,7 @@ pub fn build_selector(
     queue_url: Option<&str>,
     policy: TargetPolicy,
 ) -> Result<SelectorArgs, CliError> {
-    resolve_command_target(job, build_url, queue_url, policy)?.into_selector(build)
+    resolve_command_target(job, build, build_url, queue_url, policy)?.into_selector(build)
 }
 
 pub fn build_target_selector(args: &BuildTargetArgs) -> Result<SelectorArgs, CliError> {

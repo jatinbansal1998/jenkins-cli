@@ -35,7 +35,7 @@ pub const HISTORY_PAGE_SIZE: u64 = 5;
 const HISTORY_CHANGE_LIMIT: u64 = 20;
 
 pub async fn run(ctx: &Context, global: &GlobalArgs, args: &HistoryArgs) -> Result<(), CliError> {
-    let target = resolve_command_target(&args.job, None, None, TargetPolicy::JobOnly)?;
+    let target = resolve_command_target(&args.job, None, None, None, TargetPolicy::JobOnly)?;
     let session = open_session_for_target(ctx, global, "history", &target)?;
     run_with(ctx, &session, args).await?;
     Ok(())
@@ -47,7 +47,7 @@ pub async fn run_with(
     session: &Session,
     args: &HistoryArgs,
 ) -> Result<Option<ActiveBuild>, CliError> {
-    let target_args = resolve_command_target(&args.job, None, None, TargetPolicy::JobOnly)?;
+    let target_args = resolve_command_target(&args.job, None, None, None, TargetPolicy::JobOnly)?;
     let limit = parse_limit(Some(args.limit))?.map_or(HISTORY_PAGE_SIZE, |l| l as u64);
     let non_interactive = !session.interactive();
     check_job_exclusivity(target_args.job.as_deref(), target_args.job_url.as_deref())?;

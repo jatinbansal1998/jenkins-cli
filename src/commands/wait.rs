@@ -104,6 +104,7 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &WaitArgs) -> Result<
     let started_at = Instant::now();
     let target = resolve_command_target(
         &args.job,
+        args.build.build.as_deref(),
         args.build_url.build_url.as_deref(),
         args.queue_url.queue_url.as_deref(),
         TargetPolicy::Any,

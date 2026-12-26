@@ -31,7 +31,7 @@ pub async fn run(
             vec!["Remove the extra --apply and try again.".to_string()],
         ));
     }
-    let target_args = resolve_command_target(&args.job, None, None, TargetPolicy::JobOnly)?;
+    let target_args = resolve_command_target(&args.job, None, None, None, TargetPolicy::JobOnly)?;
     let session = open_session_for_target(ctx, global, "job config", &target_args)?;
     check_job_exclusivity(target_args.job.as_deref(), target_args.job_url.as_deref())?;
     let non_interactive = !session.interactive();

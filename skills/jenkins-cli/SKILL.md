@@ -19,14 +19,14 @@ or `brew install jatinbansal1998/tap/jenkins-cli`.
   Follow `error.hints` before trying anything else.
 - Credentials: for public/unauthenticated controllers, skip `auth status` and
   run read-only commands directly with a positional Jenkins build, job, or
-  queue URL (`jenkins-cli wait <url> --json`, `jenkins-cli logs <url> --failed`),
-  `--url <base>`, or `--build-url`/`--job-url`/`--queue-url` (a matching saved
-  profile is selected automatically; unmatched URLs run anonymously without
-  sending other profiles' credentials). For authenticated controllers, writes,
-  or if an anonymous read fails with `JENKINS_AUTH_ERROR` /
-  `JENKINS_LOGIN_REDIRECT`, run `jenkins-cli auth status --json` and ask the
-  user to run `jenkins-cli auth login` on `CREDENTIALS_MISSING`. Never put a
-  token on the command line.
+  queue URL (`jenkins-cli wait <url> --json`, `jenkins-cli logs <url> --failed`)
+  or `--url <base>` (a matching saved profile is selected automatically;
+  unmatched URLs run anonymously without sending other profiles' credentials).
+  For authenticated controllers, writes, or if an anonymous read fails with
+  `JENKINS_AUTH_ERROR` / `JENKINS_LOGIN_REDIRECT`, run
+  `jenkins-cli auth status --json` and ask the user to run
+  `jenkins-cli auth login` on `CREDENTIALS_MISSING`. Never put a token on the
+  command line.
 - Pass a Jenkins job/build/queue URL directly as the positional target, or use
   the exact job name from `list --search <text> --json`. `JOB_AMBIGUOUS` lists
   the candidates in `error.details.candidates`.

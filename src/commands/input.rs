@@ -107,6 +107,7 @@ async fn run_list(
 ) -> Result<(), CliError> {
     let target_args = resolve_command_target(
         &args.job,
+        args.build.build.as_deref(),
         args.build_url.build_url.as_deref(),
         None,
         TargetPolicy::BuildOrJob,
@@ -141,6 +142,7 @@ async fn run_mutation(
     let command = format!("input {}", verb(operation));
     let target_args = resolve_command_target(
         &args.target.job,
+        args.target.build.build.as_deref(),
         args.target.build_url.build_url.as_deref(),
         None,
         TargetPolicy::BuildOrJob,

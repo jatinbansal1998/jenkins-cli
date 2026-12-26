@@ -1247,7 +1247,8 @@ async fn positional_resource_urls_auto_detect_kind_resolve_profiles_and_reject_c
         assert_eq!(doc["error"]["code"], "INVALID_BUILD_SELECTOR", "{doc}");
     }
 
-    // 4) Conflicting combinations with flags fail with INVALID_BUILD_SELECTOR (exit 2).
+    // 4) Conflicting combinations with flags fail with INVALID_BUILD_SELECTOR (exit 2),
+    //    even on mutating commands without credentials.
     let conflict_cases: &[Vec<&str>] = &[
         vec!["status", &build_url, "--job", "app", "--json"],
         vec!["status", &build_url, "--job-url", &job_url, "--json"],
@@ -1258,6 +1259,20 @@ async fn positional_resource_urls_auto_detect_kind_resolve_profiles_and_reject_c
         vec!["wait", &queue_url, "--job", "app", "--json"],
         vec!["wait", &queue_url, "--queue-url", &queue_url, "--json"],
         vec!["wait", &queue_url, "--build", "42", "--json"],
+        vec!["annotate", &build_url, "--build", "2", "--keep", "--json"],
+        vec!["cancel", &queue_url, "--build", "2", "--json"],
+        vec![
+            "input", "approve", &build_url, "--build", "2", "--yes", "--json",
+        ],
+        vec![
+            "replay",
+            &build_url,
+            "--build",
+            "2",
+            "--script",
+            "nonexistent.groovy",
+            "--json",
+        ],
     ];
     for args in conflict_cases {
         let out = anon_cli(&home).args(args).output().unwrap();

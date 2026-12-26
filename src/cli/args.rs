@@ -84,20 +84,20 @@ pub struct JsonArg {
 
 #[derive(Args, Debug, Clone, PartialEq, Eq)]
 pub struct JobArgs {
-    /// Job name, description, or Jenkins job/build/queue URL
+    /// Job name, description, or Jenkins URL (job, build, or queue, depending on command)
     #[arg(value_name = "job-name")]
     pub job_name: Option<String>,
     /// Job name or description
     #[arg(long)]
     pub job: Option<String>,
     /// Full Jenkins job URL
-    #[arg(long)]
+    #[arg(long, hide = true)]
     pub job_url: Option<String>,
 }
 
 #[derive(Args, Debug, Clone, PartialEq, Eq)]
 pub struct BuildArg {
-    /// Target a build number or lastSuccessful, lastStable, lastFailed, lastCompleted (with --job/--job-url)
+    /// Target a build number or lastSuccessful, lastStable, lastFailed, lastCompleted (with [job-name] or --job)
     #[arg(long)]
     pub build: Option<String>,
 }
@@ -105,7 +105,7 @@ pub struct BuildArg {
 #[derive(Args, Debug, Clone, PartialEq, Eq)]
 pub struct BuildUrlArg {
     /// Full Jenkins build URL
-    #[arg(long)]
+    #[arg(long, hide = true)]
     pub build_url: Option<String>,
 }
 
@@ -147,7 +147,7 @@ impl ChangeFilterArgs {
 #[derive(Args, Debug, Clone, PartialEq, Eq)]
 pub struct QueueUrlArg {
     /// Full Jenkins queue item URL
-    #[arg(long)]
+    #[arg(long, hide = true)]
     pub queue_url: Option<String>,
 }
 

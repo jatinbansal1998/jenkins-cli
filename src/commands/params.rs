@@ -12,13 +12,13 @@ use crate::session::{OutputMode, Session};
 use crate::targets::{TargetPolicy, resolve_job_target};
 
 pub async fn run(ctx: &Context, global: &GlobalArgs, args: &ParamsArgs) -> Result<(), CliError> {
-    let target = resolve_command_target(&args.job, None, None, TargetPolicy::JobOnly)?;
+    let target = resolve_command_target(&args.job, None, None, None, TargetPolicy::JobOnly)?;
     let session = open_session_for_target(ctx, global, "job params", &target)?;
     run_with(&session, args).await
 }
 
 pub async fn run_with(session: &Session, args: &ParamsArgs) -> Result<(), CliError> {
-    let target_args = resolve_command_target(&args.job, None, None, TargetPolicy::JobOnly)?;
+    let target_args = resolve_command_target(&args.job, None, None, None, TargetPolicy::JobOnly)?;
     check_job_exclusivity(target_args.job.as_deref(), target_args.job_url.as_deref())?;
     let target = resolve_job_target(
         session,

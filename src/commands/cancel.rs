@@ -96,6 +96,7 @@ struct CancelAllReceipt {
 pub async fn run(ctx: &Context, global: &GlobalArgs, args: &CancelArgs) -> Result<(), CliError> {
     let target = resolve_command_target(
         &args.job,
+        args.build.build.as_deref(),
         args.build_url.build_url.as_deref(),
         args.queue_url.queue_url.as_deref(),
         TargetPolicy::Any,
@@ -189,6 +190,7 @@ async fn run_cancel_all(
 ) -> Result<(), CliError> {
     let target_args = resolve_command_target(
         &args.job,
+        args.build.build.as_deref(),
         args.build_url.build_url.as_deref(),
         args.queue_url.queue_url.as_deref(),
         TargetPolicy::Any,

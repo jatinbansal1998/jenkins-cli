@@ -25,6 +25,7 @@ struct OpenReceipt {
 pub async fn run(ctx: &Context, global: &GlobalArgs, args: &OpenArgs) -> Result<(), CliError> {
     let target_args = resolve_command_target(
         &args.job,
+        args.build.build.as_deref(),
         args.build_url.build_url.as_deref(),
         None,
         TargetPolicy::BuildOrJob,
