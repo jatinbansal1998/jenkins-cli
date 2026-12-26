@@ -35,8 +35,7 @@
   containers.
 - Every Jenkins-facing behavior change needs a synthetic scenario in
   `tests/integration/jenkins*.test.ts` (and `tests/integration/jenkins/init.groovy`
-  if needed). Register any new suite file in `INTEGRATION_SHARDS` in
-  `scripts/test-jenkins-integration.ts` or CI will silently skip it.
+  if needed).
 - `jenkins.test.ts` asserts an idle queue and executor near its top: scenarios
   that leave builds queued/running or restart Jenkins must go last in their
   shard. Compare against build numbers read inside the scenario itself.
