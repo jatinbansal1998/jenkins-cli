@@ -143,6 +143,50 @@ pub struct Http {
     logger: Arc<Logger>,
 }
 
+pub(crate) fn is_same_origin_login_url(resolved: &url::Url, base_url: &str) -> bool {
+    let Ok(base) = url::Url::parse(&super::urls::canonical_job_url(base_url)) else {
+        return false;
+    };
+    if super::urls::origin(resolved) != super::urls::origin(&base) {
+        return false;
+    }
+    let base_prefix = base.path().trim_end_matches('/');
+    let rel = resolved
+        .path()
+        .strip_prefix(base_prefix)
+        .unwrap_or_else(|| resolved.path())
+        .to_lowercase();
+    rel == "/login"
+        || rel.starts_with("/login/")
+        || rel.starts_with("/securityrealm/")
+        || rel == "/commencelogin"
+        || rel.starts_with("/commencelogin/")
+}
+
+pub(crate) fn is_login_or_foreign_url(resolved: &url::Url, base_url: &str) -> bool {
+    let Ok(base) = url::Url::parse(&super::urls::canonical_job_url(base_url)) else {
+        return true;
+    };
+    if super::urls::origin(resolved) != super::urls::origin(&base) {
+        return true;
+    }
+    is_same_origin_login_url(resolved, base_url)
+}
+
+pub(crate) fn is_login_or_foreign_redirect(
+    location: &str,
+    request_url: &str,
+    base_url: &str,
+) -> bool {
+    let Ok(req) = url::Url::parse(request_url) else {
+        return true;
+    };
+    let Ok(resolved) = req.join(location) else {
+        return true;
+    };
+    is_login_or_foreign_url(&resolved, base_url)
+}
+
 pub fn sanitize_redirect_location(location: &str, request_url: &str) -> Option<String> {
     if location.is_empty() {
         return None;
@@ -382,10 +426,33 @@ impl Http {
         response: Response,
         context: &str,
     ) -> Result<Response, CliError> {
+        if response.status().is_redirection() {
+            return Err(login_redirect_error(context));
+        }
+        if is_login_or_foreign_url(response.url(), &self.base_url) {
+            return Err(login_redirect_error(context));
+        }
         if !response.status().is_success() {
             return Err(self.http_error(response, context).await);
         }
         Ok(response)
+    }
+
+    pub(crate) async fn expect_ok_or_same_origin_redirect(
+        &self,
+        response: Response,
+        context: &str,
+    ) -> Result<Response, CliError> {
+        if response.status().is_redirection() {
+            let Some(loc) = header_text(response.headers(), "location") else {
+                return Err(login_redirect_error(context));
+            };
+            if is_login_or_foreign_redirect(&loc, response.url().as_str(), &self.base_url) {
+                return Err(login_redirect_error(context));
+            }
+            return Ok(response);
+        }
+        self.expect_ok(response, context).await
     }
 
     /// POST with CSRF crumb; retries once on 403 with a fresh crumb.
@@ -428,15 +495,6 @@ impl Http {
             return Ok(response);
         }
         unreachable!()
-    }
-
-    pub async fn post_idempotent_ok(&self, request: &PostRequest) -> Result<(), CliError> {
-        self.expect_ok(
-            self.post(request, WriteKind::Idempotent).await?,
-            &request.context,
-        )
-        .await
-        .map(drop)
     }
 
     /// Single-shot non-idempotent POST with one deadline spanning headers and body.

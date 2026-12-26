@@ -464,7 +464,7 @@ async fn run_text_with_changes(
     };
     let selected = select_changes(&report.change_sets, req.filter, req.limit);
     print_line("");
-    write_stdout(&render_changes(&report, &selected, req.limit));
+    write_stdout(&render_changes(&report, &selected));
     Ok(())
 }
 

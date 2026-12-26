@@ -135,8 +135,7 @@ pub(crate) fn normalize_node_summary(c: &ApiComputer) -> NodeSummary {
     let execs = c.executors.as_deref().unwrap_or_default();
     let busy = execs
         .iter()
-        .chain(c.one_off_executors.as_deref().unwrap_or_default())
-        .filter(|e| e.current_executable.is_some())
+        .filter(|e| e.idle == Some(false) || (e.idle.is_none() && e.current_executable.is_some()))
         .count() as f64;
     let num = c
         .num_executors
@@ -1480,15 +1479,38 @@ load</textarea>"#;
     }
 
     #[test]
-    fn nodes_count_busy_executors() {
+    fn nodes_count_only_regular_busy_executors_and_respect_idle_flag() {
+        // Flyweight oneOffExecutors must not inflate regular executor counts or capacity.
         let computer: ApiComputer = serde_json::from_str(
-            r#"{"displayName":" ","numExecutors":1,"executors":[{"currentExecutable":{"url":"x"}},{"currentExecutable":null}],"oneOffExecutors":[{"currentExecutable":{}}],"offlineCauseReason":" "}"#,
+            r#"{"displayName":" ","numExecutors":1,"executors":[{"idle":false,"currentExecutable":{"url":"x"}},{"idle":true,"currentExecutable":null}],"oneOffExecutors":[{"idle":false,"currentExecutable":{}}],"offlineCauseReason":" "}"#,
         )
         .unwrap();
         let node = normalize_node_summary(&computer);
         assert_eq!(node.display_name, "(unknown)");
-        assert_eq!((node.busy_executors, node.total_executors), (2.0, 2.0));
+        assert_eq!((node.busy_executors, node.total_executors), (1.0, 1.0));
         assert_eq!(node.offline_cause_reason, None);
+
+        // Zero-executor built-in controller running flyweight Pipelines stays 0/0.
+        let built_in: ApiComputer = serde_json::from_str(
+            r#"{"displayName":"Built-In Node","numExecutors":0,"executors":[],"oneOffExecutors":[{"idle":false,"currentExecutable":{"url":"https://ci/job/p/1/"}}]}"#,
+        )
+        .unwrap();
+        let built_in_node = normalize_node_summary(&built_in);
+        assert_eq!(
+            (built_in_node.busy_executors, built_in_node.total_executors),
+            (0.0, 0.0)
+        );
+
+        // RBAC-hidden running build: idle=false with currentExecutable=null still counts as busy.
+        let rbac: ApiComputer = serde_json::from_str(
+            r#"{"displayName":"agent-1","numExecutors":2,"executors":[{"idle":false,"currentExecutable":null},{"idle":true,"currentExecutable":null}]}"#,
+        )
+        .unwrap();
+        let rbac_node = normalize_node_summary(&rbac);
+        assert_eq!(
+            (rbac_node.busy_executors, rbac_node.total_executors),
+            (1.0, 2.0)
+        );
     }
 
     #[test]

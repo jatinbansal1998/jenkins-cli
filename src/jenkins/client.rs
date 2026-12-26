@@ -17,11 +17,14 @@ use super::changes::link_previous_revisions;
 use super::http::{
     Http, PostRequest, PostSubmission, Redirects, WriteKind, content_type_lower, error_chain,
     header_text, invalid_json_error, is_gateway_error, is_html_body, is_jenkins_unavailable,
-    join_url, login_redirect_error, read_json, sanitize_redirect_location, url_path,
+    is_login_or_foreign_redirect, is_same_origin_login_url, join_url, login_redirect_error,
+    read_json, sanitize_redirect_location, url_path,
 };
 use super::models::*;
 use super::normalize::*;
-use super::urls::{canonical_job_url, encode_uri_component, normalize_job_url, origin};
+use super::urls::{
+    canonical_job_url, encode_uri_component, normalize_job_url, rebase_controller_url,
+};
 use crate::error::{CliError, ErrorCode};
 use crate::output;
 use crate::util::{lock_mutex, normalize_optional_string};
@@ -129,9 +132,7 @@ impl JenkinsClient {
     }
 
     fn resolve_url(&self, value: &str) -> String {
-        url::Url::parse(&canonical_job_url(self.http.base_url()))
-            .and_then(|b| b.join(value))
-            .map_or_else(|_| value.to_string(), Into::into)
+        rebase_controller_url(self.http.base_url(), value)
     }
 
     fn folder_tree(&self) -> String {
@@ -156,13 +157,17 @@ impl JenkinsClient {
         let mut jobs = Vec::new();
         let mut seen = HashSet::new();
         for (leaf, is_multibranch) in self.collect_folder_items(items).await? {
-            let Some(job) = normalize_job(&leaf, is_multibranch) else {
+            let Some(mut job) = normalize_job(&leaf, is_multibranch) else {
                 output::print_warning(&format!(
                     "Skipping malformed job entry: {}",
                     describe_raw_job(&leaf)
                 ));
                 continue;
             };
+            job.url = self.resolve_url(&job.url);
+            if let Some(Some(last)) = job.last_build.as_mut() {
+                last.url = self.resolve_url(&last.url);
+            }
             if seen.insert(normalize_job_url(&job.url)) {
                 jobs.push(job);
             }
@@ -200,6 +205,10 @@ impl JenkinsClient {
                     .filter_map(|e| e.current_executable.as_ref())
             })
             .filter_map(normalize_running_build)
+            .map(|mut b| {
+                b.build_url = self.resolve_url(&b.build_url);
+                b
+            })
             .filter(|b| seen.insert(normalize_job_url(&b.build_url)))
             .collect();
         fn display(b: &RunningBuild) -> &str {
@@ -238,6 +247,7 @@ impl JenkinsClient {
                 if let Some(children) = item.jobs {
                     stack.extend(children.into_iter().rev().map(|c| (c, is_mb)));
                 } else if let Some(folder_url) = item.url {
+                    let folder_url = self.resolve_url(&folder_url);
                     let name = item
                         .full_name
                         .or(item.name)
@@ -383,7 +393,7 @@ impl JenkinsClient {
         let ctx = "create item";
         let parent = parent_url.unwrap_or(self.http.base_url());
         let mut url = parse_url(&join_url(parent, "createItem"))?;
-        let mut req = PostRequest::new("", ctx);
+        let mut req = PostRequest::new("", ctx).manual_redirects();
         {
             let mut q = url.query_pairs_mut();
             q.append_pair("name", name);
@@ -398,7 +408,8 @@ impl JenkinsClient {
         }
         req.url = url.into();
         let resp = self.http.post(&req, WriteKind::NonIdempotent).await?;
-        self.http.expect_ok(resp, ctx).await?;
+        self.expect_same_origin_write_response(resp, &req.url, ctx)
+            .await?;
         Ok(join_url(
             parent,
             &format!("job/{}/", encode_uri_component(name)),
@@ -411,7 +422,11 @@ impl JenkinsClient {
         while let Some(url) = pending.pop() {
             let state = self.read_copied_state(&url).await?;
             if let Some(jobs) = state.jobs {
-                pending.extend(jobs.into_iter().rev().filter_map(|j| j.url));
+                pending.extend(
+                    jobs.into_iter()
+                        .rev()
+                        .filter_map(|j| j.url.map(|u| self.resolve_url(&u))),
+                );
                 continue;
             }
             if state.buildable != Some(false) || state.disabled == Some(true) {
@@ -893,7 +908,13 @@ impl JenkinsClient {
                 &ctx,
             )
             .await?;
-        let mut resp = self.http.expect_ok(resp, &ctx).await?;
+        if !resp.status().is_success() {
+            return Err(self.http.http_error(resp, &ctx).await);
+        }
+        if is_same_origin_login_url(resp.url(), self.http.base_url()) {
+            return Err(login_redirect_error(&ctx));
+        }
+        let mut resp = resp;
         let io_err = |e: std::io::Error| {
             CliError::new(
                 ErrorCode::UnexpectedError,
@@ -954,7 +975,11 @@ impl JenkinsClient {
                         |u| self.resolve_url(u),
                     ),
                     job_name: item.task.as_ref().and_then(|t| t.name.clone()),
-                    job_url: item.task.as_ref().and_then(|t| t.url.clone()),
+                    job_url: item
+                        .task
+                        .as_ref()
+                        .and_then(|t| t.url.as_deref())
+                        .map(|u| self.resolve_url(u)),
                     reason: item.why,
                     in_queue_since: item.in_queue_since,
                     blocked: item.blocked,
@@ -967,7 +992,7 @@ impl JenkinsClient {
 
     pub async fn list_nodes(&self) -> Result<NodesSummary, CliError> {
         let url = self.with_base(
-            "computer/api/json?tree=busyExecutors,totalExecutors,computer[displayName,offline,temporarilyOffline,offlineCauseReason,numExecutors,assignedLabels[name],executors[currentExecutable[url]],oneOffExecutors[currentExecutable[url]]]",
+            "computer/api/json?tree=busyExecutors,totalExecutors,computer[displayName,offline,temporarilyOffline,offlineCauseReason,numExecutors,assignedLabels[name],executors[idle,currentExecutable[url]]]",
         );
         let payload: ApiComputerResponse = self.http.get_json(&url, "list nodes").await?;
         let nodes: Vec<NodeSummary> = payload
@@ -976,6 +1001,11 @@ impl JenkinsClient {
             .iter()
             .map(normalize_node_summary)
             .collect();
+        let online_nodes = || {
+            nodes
+                .iter()
+                .filter(|n| !n.offline && !n.temporarily_offline)
+        };
         Ok(NodesSummary {
             total_nodes: nodes.len(),
             offline_nodes: nodes
@@ -984,16 +1014,28 @@ impl JenkinsClient {
                 .count(),
             busy_executors: payload
                 .busy_executors
-                .unwrap_or_else(|| nodes.iter().map(|n| n.busy_executors).sum()),
+                .unwrap_or_else(|| online_nodes().map(|n| n.busy_executors).sum()),
             total_executors: payload
                 .total_executors
-                .unwrap_or_else(|| nodes.iter().map(|n| n.total_executors).sum()),
+                .unwrap_or_else(|| online_nodes().map(|n| n.total_executors).sum()),
             nodes,
         })
     }
 
     pub async fn cancel_queue_item(&self, queue_url: &str) -> Result<bool, CliError> {
-        let Some(ApiQueueItem { id: Some(id), .. }) = self.get_queue_item(queue_url).await? else {
+        let Some(item) = self.get_queue_item(queue_url).await? else {
+            return Ok(false);
+        };
+        if item.cancelled == Some(true)
+            || item
+                .executable
+                .as_ref()
+                .and_then(|e| e.number)
+                .is_some_and(|n| n > 0)
+        {
+            return Ok(false);
+        }
+        let Some(id) = item.id else {
             return Ok(false);
         };
         if id <= 0 {
@@ -1002,18 +1044,20 @@ impl JenkinsClient {
                 "Provide a valid queue item id (e.g. 123).",
             ));
         }
-        self.http
-            .post_idempotent_ok(&PostRequest::new(
-                self.with_base(&format!("queue/cancelItem?id={id}")),
-                "cancel queue item",
-            ))
+        let ctx = "cancel queue item";
+        let req = PostRequest::new(self.with_base(&format!("queue/cancelItem?id={id}")), ctx)
+            .manual_redirects();
+        let resp = self.http.post(&req, WriteKind::Idempotent).await?;
+        self.expect_same_origin_write_response(resp, &req.url, ctx)
             .await?;
         Ok(true)
     }
 
     pub async fn stop_build(&self, build_url: &str) -> Result<(), CliError> {
-        self.http
-            .post_idempotent_ok(&PostRequest::new(join_url(build_url, "stop"), "stop build"))
+        let ctx = "stop build";
+        let req = PostRequest::new(join_url(build_url, "stop"), ctx).manual_redirects();
+        let resp = self.http.post(&req, WriteKind::Idempotent).await?;
+        self.expect_same_origin_write_response(resp, &req.url, ctx)
             .await
     }
 
@@ -1360,7 +1404,8 @@ impl JenkinsClient {
                         .task
                         .as_ref()
                         .and_then(|t| t.url.as_deref())
-                        .and_then(|u| url_path(u, None))
+                        .map(|u| self.resolve_url(u))
+                        .and_then(|u| url_path(&u, None))
                         == job_path;
                 (same_job && is_replay_by(item.actions.as_deref(), source_build_number, &self.user))
                     .then_some(id)
@@ -1579,7 +1624,8 @@ impl JenkinsClient {
                         .task
                         .as_ref()
                         .and_then(|t| t.url.as_deref())
-                        .and_then(|u| url_path(u, None))
+                        .map(|u| self.resolve_url(u))
+                        .and_then(|u| url_path(&u, None))
                         == job_path;
                 (same_job
                     && is_restart_from_stage_by(
@@ -1848,14 +1894,14 @@ impl JenkinsClient {
             },
         ))?;
         url.query_pairs_mut().append_pair("delay", "0sec");
-        let mut req = PostRequest::new(url.as_str(), "trigger build");
+        let mut req = PostRequest::new(url.as_str(), "trigger build").manual_redirects();
         if !filtered.is_empty() {
             let pairs: Vec<(&str, &str)> = filtered.into_iter().collect();
             req = req.body(form_body(&pairs));
         }
         let resp = self
             .http
-            .expect_ok(
+            .expect_ok_or_same_origin_redirect(
                 self.http.post(&req, WriteKind::NonIdempotent).await?,
                 "trigger build",
             )
@@ -1864,6 +1910,17 @@ impl JenkinsClient {
             .and_then(|loc| url::Url::parse(&self.resolve_url(&loc)).ok())
             .and_then(|u| queue_item_path(u.path()))
             .map(|p| self.with_base(&format!("{p}/")));
+        if resp.status().is_success() {
+            let ct = content_type_lower(resp.headers());
+            let body = tokio::time::timeout(self.http.timeout(), resp.text())
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or_default();
+            if is_html_body(&ct, &body) {
+                return Err(login_redirect_error("trigger build"));
+            }
+        }
         let item = match &queue_url {
             Some(url) => self.get_queue_item(url).await.ok().flatten(),
             None => None,
@@ -2062,23 +2119,6 @@ fn test_report_unavailable() -> CliError {
         "Test-result reporting is unavailable on this Jenkins controller.",
         "Install or enable a compatible test-report publisher, then try again.",
     )
-}
-
-fn is_login_or_foreign_redirect(location: &str, request_url: &str, base_url: &str) -> bool {
-    let Ok(base) = url::Url::parse(&canonical_job_url(base_url)) else {
-        return true;
-    };
-    let Ok(req) = url::Url::parse(request_url) else {
-        return true;
-    };
-    let Ok(resolved) = req.join(location) else {
-        return true;
-    };
-    if origin(&resolved) != origin(&base) {
-        return true;
-    }
-    let path = resolved.path().to_lowercase();
-    path.contains("/login") || path.contains("/securityrealm/") || path.contains("/commencelogin")
 }
 
 fn queue_item_path(path: &str) -> Option<String> {

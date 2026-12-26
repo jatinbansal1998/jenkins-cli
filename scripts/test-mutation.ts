@@ -29,9 +29,9 @@ const mutations: Mutation[] = network
         name: "retries a committed create POST",
         file: "src/jenkins/client.rs",
         original:
-          "let resp = self.http.post(&req, WriteKind::NonIdempotent).await?;\n        self.http.expect_ok(resp, ctx).await?;\n        Ok(join_url(",
+          "let resp = self.http.post(&req, WriteKind::NonIdempotent).await?;\n        self.expect_same_origin_write_response(resp, &req.url, ctx)\n            .await?;\n        Ok(join_url(",
         replacement:
-          "let resp = self.http.post(&req, WriteKind::Idempotent).await?;\n        self.http.expect_ok(resp, ctx).await?;\n        Ok(join_url(",
+          "let resp = self.http.post(&req, WriteKind::Idempotent).await?;\n        self.expect_same_origin_write_response(resp, &req.url, ctx)\n            .await?;\n        Ok(join_url(",
       },
       {
         name: "does not retry a reset read",

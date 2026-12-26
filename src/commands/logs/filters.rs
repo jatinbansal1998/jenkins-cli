@@ -27,12 +27,17 @@ const CONCEALED_PREFIX: &str = "\x1b[8mha:////";
 const CONCEALED_SUFFIX: &str = "\x1b[0m";
 
 /// Strips Jenkins concealed console-note metadata (`\x1b[8mha:////...\x1b[0m`
-/// within a single line) in O(N) time without invoking the regex engine.
-pub fn strip_concealed_metadata<'a>(input: &'a str) -> Cow<'a, str> {
+/// within a single line) in O(N) time and returns `(stripped, removed_spans)`
+/// where each `(filtered_pos, raw_len)` records `raw_len` raw bytes removed at
+/// byte index `filtered_pos` in the stripped string.
+pub fn strip_concealed_metadata_with_spans<'a>(
+    input: &'a str,
+) -> (Cow<'a, str>, Vec<(usize, usize)>) {
     let Some(first) = input.find(CONCEALED_PREFIX) else {
-        return Cow::Borrowed(input);
+        return (Cow::Borrowed(input), Vec::new());
     };
     let mut out = String::with_capacity(input.len());
+    let mut spans = Vec::new();
     let mut pos = 0usize;
     let mut search_from = first;
     let mut line_end = 0usize;
@@ -58,7 +63,9 @@ pub fn strip_concealed_metadata<'a>(input: &'a str) -> Cow<'a, str> {
             if let Some(prefix) = input.get(pos..start) {
                 out.push_str(prefix);
             }
-            pos = payload_start + end_rel + CONCEALED_SUFFIX.len();
+            let end = payload_start + end_rel + CONCEALED_SUFFIX.len();
+            spans.push((out.len(), end - start));
+            pos = end;
             search_from = pos;
         } else {
             // No closing suffix exists anywhere before `line_end`, so no later
@@ -67,12 +74,18 @@ pub fn strip_concealed_metadata<'a>(input: &'a str) -> Cow<'a, str> {
         }
     }
     if pos == 0 {
-        return Cow::Borrowed(input);
+        return (Cow::Borrowed(input), Vec::new());
     }
     if let Some(tail) = input.get(pos..) {
         out.push_str(tail);
     }
-    Cow::Owned(out)
+    (Cow::Owned(out), spans)
+}
+
+/// Strips Jenkins concealed console-note metadata (`\x1b[8mha:////...\x1b[0m`
+/// within a single line) in O(N) time without invoking the regex engine.
+pub fn strip_concealed_metadata<'a>(input: &'a str) -> Cow<'a, str> {
+    strip_concealed_metadata_with_spans(input).0
 }
 
 fn parse_since_duration_ms(input: &str) -> Option<i64> {

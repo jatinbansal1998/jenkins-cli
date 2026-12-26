@@ -13,13 +13,26 @@ use crate::context::Context;
 use crate::error::{CliError, ErrorCode};
 use crate::format::format_duration;
 use crate::jenkins::client::{HistoryDetail, HistoryWindow, TestReportDetail};
-use crate::jenkins::models::{BuildPermalink, BuildTestReport, TestCaseSummary, TestFailure};
+use crate::jenkins::models::{
+    BuildHistoryPage, BuildPermalink, BuildTestReport, TestCaseSummary, TestFailure,
+};
 use crate::output::{emit_json_success, write_stdout};
 use crate::session::{OutputMode, Session};
 use crate::targets::{ResolvedTarget, resolve_build_selector};
 
 const PREVIOUS_BUILD_SCAN_LIMIT: u64 = 20;
-const PREVIOUS_BUILD_MAX_PAGES: u64 = 10;
+const PREVIOUS_BUILD_MAX_PAGES: u64 = 12;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PreviousBuildLookup {
+    Found {
+        url: String,
+        number: i64,
+        result: Option<String>,
+    },
+    None,
+    SearchWindowExhausted,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 struct JsonTestsBuild {
@@ -224,11 +237,22 @@ async fn compute_previous_diff(
     let Some(current_number) = current.build_number.filter(|&n| n > 1) else {
         return Ok(unavailable_diff("No previous build exists."));
     };
-    let Some((prev_url, prev_number, prev_result)) =
-        find_previous_completed_build(session, job_url, current_number).await?
-    else {
-        return Ok(unavailable_diff("No previous completed build exists."));
-    };
+    let (prev_url, prev_number, prev_result) =
+        match find_previous_completed_build(session, job_url, current_number).await? {
+            PreviousBuildLookup::Found {
+                url,
+                number,
+                result,
+            } => (url, number, result),
+            PreviousBuildLookup::None => {
+                return Ok(unavailable_diff("No previous completed build exists."));
+            }
+            PreviousBuildLookup::SearchWindowExhausted => {
+                return Ok(unavailable_diff(
+                    "Could not locate a previous completed build within the history search window.",
+                ));
+            }
+        };
     let previous = match session
         .client
         .get_test_report(
@@ -275,41 +299,164 @@ async fn find_previous_completed_build(
     session: &Session,
     job_url: &str,
     current_number: i64,
-) -> Result<Option<(String, i64, Option<String>)>, CliError> {
-    for page_index in 0..PREVIOUS_BUILD_MAX_PAGES {
-        let history = session
-            .client
-            .list_build_history(
+) -> Result<PreviousBuildLookup, CliError> {
+    let lookup = locate_previous_completed_build(
+        current_number,
+        PREVIOUS_BUILD_SCAN_LIMIT,
+        PREVIOUS_BUILD_MAX_PAGES,
+        |offset, limit| {
+            session.client.list_build_history(
                 job_url,
-                HistoryWindow {
-                    offset: page_index * PREVIOUS_BUILD_SCAN_LIMIT,
-                    limit: PREVIOUS_BUILD_SCAN_LIMIT,
-                },
+                HistoryWindow { offset, limit },
                 HistoryDetail {
                     stages: false,
                     change_limit: None,
                 },
             )
-            .await?;
-        if let Some(prev) = history
+        },
+    )
+    .await?;
+    if !matches!(lookup, PreviousBuildLookup::SearchWindowExhausted) {
+        return Ok(lookup);
+    }
+    let fallback_number = current_number - 1;
+    let fallback_url = format!("{}/{fallback_number}/", job_url.trim_end_matches('/'));
+    match session.client.get_build_log_status(&fallback_url).await {
+        Ok(status) if !status.building => Ok(PreviousBuildLookup::Found {
+            url: fallback_url,
+            number: fallback_number,
+            result: status.result,
+        }),
+        Ok(_) => Ok(PreviousBuildLookup::SearchWindowExhausted),
+        Err(err) if err.code == ErrorCode::BuildNotFound => {
+            Ok(PreviousBuildLookup::SearchWindowExhausted)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+async fn locate_previous_completed_build<F, Fut>(
+    current_number: i64,
+    page_size: u64,
+    max_pages: u64,
+    mut fetch_page: F,
+) -> Result<PreviousBuildLookup, CliError>
+where
+    F: FnMut(u64, u64) -> Fut,
+    Fut: std::future::Future<Output = Result<BuildHistoryPage, CliError>>,
+{
+    if max_pages == 0 || page_size == 0 {
+        return Ok(PreviousBuildLookup::SearchWindowExhausted);
+    }
+    let mut requests = 1u64;
+    let first_page = fetch_page(0, page_size).await?;
+    if first_page
+        .oldest_retained_build
+        .is_some_and(|oldest| oldest >= current_number)
+        || first_page.builds.is_empty()
+    {
+        return Ok(PreviousBuildLookup::None);
+    }
+
+    let (mut scan_offset, mut scan_page) = if first_page
+        .builds
+        .iter()
+        .any(|b| b.build_number.is_some_and(|n| n < current_number))
+    {
+        (0u64, first_page)
+    } else {
+        if !first_page.has_next {
+            return Ok(PreviousBuildLookup::None);
+        }
+        let Some(last_num) = first_page
+            .builds
+            .iter()
+            .rev()
+            .find_map(|b| b.build_number)
+            .filter(|&n| n >= current_number)
+        else {
+            return Ok(PreviousBuildLookup::SearchWindowExhausted);
+        };
+        let mut lo = first_page.builds.len() as u64;
+        let mut hi = lo.saturating_add((last_num - current_number) as u64);
+        let mut found_boundary = None;
+        while requests < max_pages {
+            let probe = if hi.saturating_sub(lo) < page_size {
+                lo
+            } else {
+                lo + (hi - lo) / 2
+            };
+            let page = fetch_page(probe, page_size).await?;
+            requests += 1;
+
+            if page.builds.is_empty() {
+                if probe == lo {
+                    return Ok(PreviousBuildLookup::None);
+                }
+                hi = probe;
+                continue;
+            }
+            let first_num = page.builds.iter().find_map(|b| b.build_number);
+            let has_older = page
+                .builds
+                .iter()
+                .any(|b| b.build_number.is_some_and(|n| n < current_number));
+            if first_num.is_some_and(|n| n < current_number) {
+                if probe == lo {
+                    found_boundary = Some((probe, page));
+                    break;
+                }
+                hi = probe;
+            } else if has_older {
+                found_boundary = Some((probe, page));
+                break;
+            } else {
+                if !page.has_next {
+                    return Ok(PreviousBuildLookup::None);
+                }
+                lo = probe.saturating_add(page.builds.len() as u64);
+                if let Some(page_last) = page
+                    .builds
+                    .iter()
+                    .rev()
+                    .find_map(|b| b.build_number)
+                    .filter(|&n| n >= current_number)
+                {
+                    let tight_hi = lo.saturating_add((page_last - current_number) as u64);
+                    hi = if hi < lo { tight_hi } else { hi.min(tight_hi) };
+                } else if hi < lo {
+                    hi = lo;
+                }
+            }
+        }
+        match found_boundary {
+            Some(boundary) => boundary,
+            None => return Ok(PreviousBuildLookup::SearchWindowExhausted),
+        }
+    };
+
+    loop {
+        if let Some(prev) = scan_page
             .builds
             .iter()
             .find(|b| !b.building && b.build_number.is_some_and(|n| n > 0 && n < current_number))
             && let (Some(url), Some(number)) = (prev.build_url.clone(), prev.build_number)
         {
-            return Ok(Some((url, number, prev.result.clone())));
+            return Ok(PreviousBuildLookup::Found {
+                url,
+                number,
+                result: prev.result.clone(),
+            });
         }
-        if !history.has_next || history.builds.is_empty() {
-            break;
+        if !scan_page.has_next || scan_page.builds.is_empty() {
+            return Ok(PreviousBuildLookup::None);
         }
-    }
-    let fallback_number = current_number - 1;
-    let fallback_url = format!("{}/{fallback_number}/", job_url.trim_end_matches('/'));
-    match session.client.get_build_log_status(&fallback_url).await {
-        Ok(status) if !status.building => Ok(Some((fallback_url, fallback_number, status.result))),
-        Ok(_) => Ok(None),
-        Err(err) if err.code == ErrorCode::BuildNotFound => Ok(None),
-        Err(err) => Err(err),
+        if requests >= max_pages {
+            return Ok(PreviousBuildLookup::SearchWindowExhausted);
+        }
+        scan_offset = scan_offset.saturating_add(scan_page.builds.len() as u64);
+        scan_page = fetch_page(scan_offset, page_size).await?;
+        requests += 1;
     }
 }
 
@@ -676,5 +823,74 @@ mod unit_tests {
         let top = select_slowest(Some(&cases), 2);
         let names: Vec<&str> = top.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, ["slowest", "medium"]);
+    }
+
+    #[tokio::test]
+    async fn locate_previous_completed_build_binary_searches_deep_sparse_history() {
+        use crate::jenkins::models::BuildStatus;
+
+        // 500 down to 1 with #200..=350 and #99 deleted; selecting #100 must find #98.
+        let retained: Vec<BuildStatus> = (1..=500)
+            .rev()
+            .filter(|n| !(200..=350).contains(n) && *n != 99)
+            .map(|n| BuildStatus {
+                build_number: Some(n),
+                build_url: Some(format!("https://ci/job/app/{n}/")),
+                building: false,
+                result: Some("SUCCESS".to_string()),
+                ..BuildStatus::default()
+            })
+            .collect();
+        let calls = std::cell::Cell::new(0u64);
+        let lookup = locate_previous_completed_build(100, 20, 12, |offset, limit| {
+            calls.set(calls.get() + 1);
+            let start = offset as usize;
+            let end = (start + limit as usize).min(retained.len());
+            let builds = if start < retained.len() {
+                retained[start..end].to_vec()
+            } else {
+                Vec::new()
+            };
+            std::future::ready(Ok(BuildHistoryPage {
+                builds,
+                oldest_retained_build: Some(1),
+                offset,
+                limit,
+                has_previous: offset > 0,
+                has_next: end < retained.len(),
+            }))
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            lookup,
+            PreviousBuildLookup::Found {
+                url: "https://ci/job/app/98/".to_string(),
+                number: 98,
+                result: Some("SUCCESS".to_string()),
+            }
+        );
+        assert!(
+            calls.get() <= 6,
+            "expected <= 6 page fetches, got {}",
+            calls.get()
+        );
+
+        // Exhausted request budget must not falsely report None.
+        let exhausted = locate_previous_completed_build(100, 20, 1, |offset, limit| {
+            let start = offset as usize;
+            let end = (start + limit as usize).min(retained.len());
+            std::future::ready(Ok(BuildHistoryPage {
+                builds: retained[start..end].to_vec(),
+                oldest_retained_build: Some(1),
+                offset,
+                limit,
+                has_previous: offset > 0,
+                has_next: true,
+            }))
+        })
+        .await
+        .unwrap();
+        assert_eq!(exhausted, PreviousBuildLookup::SearchWindowExhausted);
     }
 }

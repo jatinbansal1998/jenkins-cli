@@ -123,15 +123,8 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &WaitArgs) -> Result<
             build_url: result.build_url.clone(),
             result: (!still_running).then(|| result.result.clone()),
             building: still_running && result.build_number.is_some(),
-            duration_ms: status.duration_ms,
-            queue_time_ms: status.queue_time_ms,
-            parameters: status.parameters,
-            branch: status.branch,
-            revisions: status.revisions,
-            stages: status.stages,
-            triggered_by: status.triggered_by,
             paused_for_input: result.paused_for_input,
-            ..BuildStatus::default()
+            ..status
         });
         let pending_inputs = result.paused_for_input.then(|| {
             result
@@ -334,6 +327,7 @@ async fn run_follow_loop(
     let mut known_total_stages = stage_total(follower.build_url());
     let mut cancel_issued = false;
     let mut last_paused_input_key: Option<String> = None;
+    let mut last_status: Option<BuildStatus> = None;
     let ended = |result: &str, follower: &BuildFollower| {
         WaitResult::ended(
             result,
@@ -352,6 +346,7 @@ async fn run_follow_loop(
                 emit_error(spinner.as_mut(), &msg, emit_output);
                 return Ok(WaitResult {
                     timed_out: true,
+                    status: last_status,
                     ..ended("TIMEOUT", follower)
                 });
             }
@@ -369,6 +364,7 @@ async fn run_follow_loop(
                 return Ok(WaitResult {
                     cancelled: true,
                     cancel_issued: !is_build && cancel_issued,
+                    status: last_status,
                     ..ended("CANCELLED", follower)
                 });
             }
@@ -420,6 +416,7 @@ async fn run_follow_loop(
                 last_paused_input_key = None;
                 let msg = compact_status_line(label, &status, follower, known_total_stages);
                 emit_watch_message(spinner.as_mut(), &msg, emit_output);
+                last_status = Some(*status);
             }
             FollowEvent::PausedForInput {
                 status,
@@ -456,6 +453,7 @@ async fn run_follow_loop(
                         ..WaitResult::default()
                     });
                 }
+                last_status = Some(*status);
                 let key = pending_input_key(&actions);
                 if emit_output && last_paused_input_key.as_deref() != Some(key.as_str()) {
                     last_paused_input_key = Some(key);
