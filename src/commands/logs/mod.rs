@@ -29,8 +29,8 @@ use crate::watch::follow::{BuildFollower, FollowEvent, FollowTarget};
 use filters::{
     count_complete_lines, filter_timestamped_log, is_since_duration, iter_log_lines,
     parse_since_cutoff, parse_tail, parse_timestamp_response, split_log_slices,
-    strip_concealed_metadata, strip_line_ending, tail_log_lines, timestamp_capability_error,
-    transform_log_body,
+    strip_concealed_metadata_with_spans, strip_line_ending, tail_log_lines,
+    timestamp_capability_error, transform_log_body,
 };
 use pipeline::{
     PipelineLogIdentity, PipelineLogResolver, PipelineLogSelection, PipelineLogSelector,
@@ -683,6 +683,7 @@ async fn stream_whole_build_logs(
                 next_offset: offset,
                 more: effective.follow || snapshot.has_more,
                 identity: None,
+                removed_spans: Vec::new(),
             };
             match effective.tail {
                 Some(tail) => output.chunk_tail(event, tail),
@@ -698,6 +699,7 @@ async fn stream_whole_build_logs(
                     next_offset: chunk.next_start,
                     more: chunk.has_more,
                     identity: None,
+                    removed_spans: Vec::new(),
                 });
                 !output.is_truncated()
             })
@@ -740,6 +742,7 @@ async fn stream_whole_build_logs(
                             next_offset: next_start,
                             more: true,
                             identity: None,
+                            removed_spans: Vec::new(),
                         });
                         offset = next_start;
                         !output.is_truncated()
@@ -750,15 +753,6 @@ async fn stream_whole_build_logs(
                 }
                 offset = streamed.offset;
                 log_open = streamed.has_more;
-                if output.is_truncated() {
-                    output.complete(
-                        initial.build_url.as_deref().unwrap_or(build_url),
-                        offset,
-                        final_result(&initial),
-                        None,
-                    );
-                    return Ok(Some(false));
-                }
                 Ok(None)
             }
             .await;
@@ -767,6 +761,9 @@ async fn stream_whole_build_logs(
                 Ok(None) => {
                     if let Some(msg) = outage.recovered() {
                         print_warning(&msg);
+                    }
+                    if output.is_truncated() {
+                        break;
                     }
                     if wait_for_poll(poll_ms, cancel).await {
                         return Ok(true);
@@ -890,6 +887,7 @@ async fn stream_pipeline_logs(
                     next_offset: bytes,
                     more: effective.follow,
                     identity: Some(identity.clone()),
+                    removed_spans: Vec::new(),
                 },
                 tail,
             );
@@ -965,6 +963,11 @@ async fn stream_pipeline_logs(
         }
     }
 
+    let status = if status.building && output.jsonl {
+        client.get_build_log_status(build_url).await?
+    } else {
+        status
+    };
     output.complete(
         status.build_url.as_deref().unwrap_or(build_url),
         emitted_bytes,
@@ -991,6 +994,7 @@ fn emit_pipeline_text(
         next_offset: raw_end,
         more,
         identity: Some(identity.clone()),
+        removed_spans: Vec::new(),
     });
     *emitted_bytes = raw_end;
 }
@@ -1325,6 +1329,18 @@ struct ChunkEvent {
     next_offset: u64,
     more: bool,
     identity: Option<PipelineLogIdentity>,
+    /// `(filtered_pos, raw_len)` spans stripped by concealed-note removal, so
+    /// mid-chunk truncation maps filtered lengths back to raw source offsets.
+    removed_spans: Vec<(usize, usize)>,
+}
+
+fn raw_bytes_for_filtered_prefix(filtered_len: usize, removed_spans: &[(usize, usize)]) -> u64 {
+    let skipped: usize = removed_spans
+        .iter()
+        .take_while(|&&(pos, _)| pos < filtered_len)
+        .map(|&(_, len)| len)
+        .sum();
+    (filtered_len + skipped) as u64
 }
 
 struct OutputBudget {
@@ -1476,6 +1492,7 @@ impl LogOutput {
             before: VecDeque::new(),
             after: 0,
             pending: String::new(),
+            pending_spans: Vec::new(),
         });
         LogOutput {
             jsonl,
@@ -1496,7 +1513,11 @@ impl LogOutput {
             return;
         };
         let next_offset = if text.len() < original_len {
-            event.offset.saturating_add(text.len() as u64)
+            let raw_delta = raw_bytes_for_filtered_prefix(text.len(), &event.removed_spans);
+            event
+                .offset
+                .saturating_add(raw_delta)
+                .min(event.next_offset)
         } else {
             event.next_offset
         };
@@ -1579,6 +1600,7 @@ impl LogOutput {
                 next_offset: 0,
                 more: false,
                 identity: None,
+                removed_spans: Vec::new(),
             }))
             .len(),
             None => split_log_slices(text).len(),
@@ -1683,6 +1705,7 @@ struct LineFilter {
     before: VecDeque<String>,
     after: usize,
     pending: String,
+    pending_spans: Vec<(usize, usize)>,
 }
 
 impl LineFilter {
@@ -1709,6 +1732,7 @@ impl LineFilter {
             next_offset: event.next_offset,
             more: event.more,
             identity: event.identity,
+            removed_spans: Vec::new(),
         };
         // Fast path for the default piped mode (`strip_notes` only) on LF-only
         // chunks: strip concealed Jenkins metadata in one scan over complete
@@ -1723,12 +1747,14 @@ impl LineFilter {
         {
             return match text.rfind('\n') {
                 Some(pos) if pos + 1 == text.len() => {
-                    let cleaned = match strip_concealed_metadata(&text) {
-                        std::borrow::Cow::Borrowed(_) => text,
-                        std::borrow::Cow::Owned(s) => s,
+                    let (cleaned, removed_spans) = match strip_concealed_metadata_with_spans(&text)
+                    {
+                        (std::borrow::Cow::Borrowed(_), spans) => (text, spans),
+                        (std::borrow::Cow::Owned(s), spans) => (s, spans),
                     };
                     Some(ChunkEvent {
                         text: cleaned,
+                        removed_spans,
                         ..template
                     })
                 }
@@ -1740,17 +1766,19 @@ impl LineFilter {
                     let start = template.next_offset.saturating_sub(partial_bytes);
                     self.partials
                         .insert(key, (tail.to_string(), start, template.clone()));
-                    let cleaned = match strip_concealed_metadata(complete_slice) {
-                        std::borrow::Cow::Borrowed(_) => {
-                            let mut complete = text;
-                            complete.truncate(pos + 1);
-                            complete
-                        }
-                        std::borrow::Cow::Owned(s) => s,
-                    };
+                    let (cleaned, removed_spans) =
+                        match strip_concealed_metadata_with_spans(complete_slice) {
+                            (std::borrow::Cow::Borrowed(_), spans) => {
+                                let mut complete = text;
+                                complete.truncate(pos + 1);
+                                (complete, spans)
+                            }
+                            (std::borrow::Cow::Owned(s), spans) => (s, spans),
+                        };
                     Some(ChunkEvent {
                         text: cleaned,
                         next_offset: template.next_offset.saturating_sub(partial_bytes),
+                        removed_spans,
                         ..template
                     })
                 }
@@ -1825,15 +1853,30 @@ impl LineFilter {
 
     fn take_pending(&mut self, template: ChunkEvent) -> Option<ChunkEvent> {
         let text = std::mem::take(&mut self.pending);
+        let removed_spans = std::mem::take(&mut self.pending_spans);
         if text.is_empty() {
             return None;
         }
-        Some(ChunkEvent { text, ..template })
+        Some(ChunkEvent {
+            text,
+            removed_spans,
+            ..template
+        })
     }
 
     fn process_line(&mut self, line: &str) {
         let body = strip_line_ending(line);
         let ending = line.get(body.len()..).unwrap_or("");
+        if !self.plain && !self.no_timestamps && self.grep.is_none() && self.strip_notes {
+            let base = self.pending.len();
+            let (out, spans) = strip_concealed_metadata_with_spans(body);
+            for (pos, len) in spans {
+                self.pending_spans.push((base + pos, len));
+            }
+            self.pending.push_str(&out);
+            self.pending.push_str(ending);
+            return;
+        }
         let Some(out) = transform_log_body(body, self.plain, self.strip_notes, self.no_timestamps)
         else {
             return;
@@ -1885,6 +1928,7 @@ mod tests {
             before: VecDeque::new(),
             after: 0,
             pending: String::new(),
+            pending_spans: Vec::new(),
         }
     }
 
@@ -1895,6 +1939,7 @@ mod tests {
             next_offset: 0,
             more: true,
             identity: None,
+            removed_spans: Vec::new(),
         }
     }
 
@@ -2143,5 +2188,42 @@ mod tests {
         assert_eq!(trailing_incomplete_bytes("step1\n"), 0);
         assert_eq!(trailing_incomplete_bytes("only partial"), 12);
         assert_eq!(trailing_incomplete_bytes(""), 0);
+    }
+
+    #[test]
+    fn truncated_note_stripped_chunk_maps_back_to_raw_source_offset() {
+        let raw = "\x1b[8mha:////AAA\x1b[0mabc\n";
+        let mut lf = LineFilter {
+            strip_notes: true,
+            grep: None,
+            ..filter("", 0)
+        };
+        let filtered = lf
+            .chunk(ChunkEvent {
+                offset: 0,
+                next_offset: raw.len() as u64,
+                ..event(raw)
+            })
+            .unwrap();
+        assert_eq!(filtered.text, "abc\n");
+        assert_eq!(
+            raw_bytes_for_filtered_prefix(2, &filtered.removed_spans),
+            20
+        );
+
+        let multi = "\x1b[8mha:////1\x1b[0ma\x1b[8mha:////2\x1b[0mb\x1b[8mha:////3\x1b[0mc\r\n";
+        let filtered_cr = lf
+            .chunk(ChunkEvent {
+                offset: 100,
+                next_offset: 100 + multi.len() as u64,
+                ..event(multi)
+            })
+            .unwrap();
+        assert_eq!(filtered_cr.text, "abc\r\n");
+        // Prefix "ab" crosses the first two concealed notes (16 bytes each), stopping before the third.
+        assert_eq!(
+            raw_bytes_for_filtered_prefix(2, &filtered_cr.removed_spans),
+            34
+        );
     }
 }

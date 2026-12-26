@@ -1285,3 +1285,114 @@ async fn write_endpoints_reject_sso_redirects_and_allow_job_named_login() {
     assert_eq!(bytes, 14);
     assert_eq!(std::fs::read_to_string(&out).unwrap(), "cloud-artifact");
 }
+
+#[tokio::test]
+async fn logs_follow_jsonl_max_bytes_refreshes_result_and_maps_note_stripped_offset() {
+    let server = MockServer::start().await;
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    let now = chrono::Utc::now().to_rfc3339();
+    std::fs::write(
+        config.join("update-state.json"),
+        format!(r#"{{"lastCheckedAt":"{now}","minAllowedFetchedAt":"{now}"}}"#),
+    )
+    .unwrap();
+
+    let build_url = format!("{}/job/stream/7/", server.uri());
+    let status_reads = Arc::new(AtomicUsize::new(0));
+    let counter = status_reads.clone();
+    let build_url_for_mock = build_url.clone();
+    Mock::given(method("GET"))
+        .and(path("/job/stream/7/api/json"))
+        .respond_with(move |_: &wiremock::Request| {
+            let call = counter.fetch_add(1, Ordering::SeqCst);
+            if call == 0 {
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "number": 7,
+                    "url": build_url_for_mock,
+                    "building": true,
+                    "result": null
+                }))
+            } else {
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "number": 7,
+                    "url": build_url_for_mock,
+                    "building": false,
+                    "result": "SUCCESS"
+                }))
+            }
+        })
+        .mount(&server)
+        .await;
+
+    let raw_chunk = "\x1b[8mha:////AAA\x1b[0mabc\n";
+    Mock::given(method("GET"))
+        .and(path("/job/stream/7/logText/progressiveText"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("X-Text-Size", raw_chunk.len().to_string())
+                .insert_header("X-More-Data", "true")
+                .set_body_string(raw_chunk),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let cli_build_url = build_url.clone();
+    let server_uri = server.uri();
+    let output = tokio::task::spawn_blocking(move || {
+        let mut command = assert_cmd::Command::cargo_bin("jenkins-cli").unwrap();
+        command
+            .env_clear()
+            .env("HOME", home.path())
+            .env("USERPROFILE", home.path())
+            .env("NO_COLOR", "1")
+            .env("JENKINS_CLI_KEYRING_BACKEND", "null")
+            .env("JENKINS_CLI_CONFIG_DIR", config)
+            .env("JENKINS_URL", server_uri)
+            .env("JENKINS_USER", "alice")
+            .env("JENKINS_API_TOKEN", "secret-token")
+            .env("JENKINS_USE_CRUMB", "false");
+        if let Some(root) = std::env::var_os("SystemRoot") {
+            command.env("SystemRoot", root);
+        }
+        command
+            .args([
+                "logs",
+                "--build-url",
+                &cli_build_url,
+                "--follow",
+                "--jsonl",
+                "--max-bytes",
+                "2",
+                "--non-interactive",
+            ])
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stdout={stdout} stderr={stderr}"
+    );
+    let events: Vec<serde_json::Value> = stdout
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(events.len(), 3, "stdout={stdout}");
+    assert_eq!(events[0]["type"], "start");
+    assert_eq!(events[1]["type"], "chunk");
+    assert_eq!(events[1]["text"], "ab");
+    assert_eq!(events[1]["nextOffset"], 20);
+    assert_eq!(events[2]["type"], "complete");
+    assert_eq!(events[2]["offset"], 20);
+    assert_eq!(events[2]["truncated"], true);
+    assert_eq!(events[2]["result"], "SUCCESS");
+    assert_eq!(status_reads.load(Ordering::SeqCst), 2);
+}
