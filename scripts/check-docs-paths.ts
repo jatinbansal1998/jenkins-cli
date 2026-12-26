@@ -1,7 +1,16 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
-const DEFAULT_DOCS = ["README.md", "AGENTS.md", "CLAUDE.md"];
+const DEFAULT_DOCS = [
+  "README.md",
+  "AGENTS.md",
+  "CONTRIBUTING.md",
+  "SECURITY.md",
+  "docs/testing.md",
+  "docs/performance.md",
+  "docs/homebrew.md",
+  "skills/jenkins-cli/SKILL.md",
+];
 
 const REPO_DIR_PREFIXES = [
   "src/",

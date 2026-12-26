@@ -20,7 +20,7 @@ afterEach(() => {
 });
 
 describe("checkDocsPaths", () => {
-  test("passes on the repository's own README.md, AGENTS.md, and CLAUDE.md", () => {
+  test("passes on the repository's default documentation files", () => {
     expect(checkDocsPaths(process.cwd())).toEqual([]);
   });
 
