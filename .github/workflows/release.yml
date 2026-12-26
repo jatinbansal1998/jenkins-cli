@@ -259,7 +259,7 @@ jobs:
         uses: actions/cache@v5
         with:
           path: ${{ runner.temp }}/jenkins-cli-integration-tools
-          key: jenkins-native-release-${{ runner.os }}-${{ runner.arch }}-2.568.1-2.15.0-${{ hashFiles('tests/integration/jenkins/plugins.txt') }}
+          key: jenkins-native-release-v2-${{ runner.os }}-${{ runner.arch }}-2.568.1-2.15.0-${{ hashFiles('tests/integration/jenkins/plugins.txt') }}
 
       - uses: ./.github/actions/setup-keychain
 

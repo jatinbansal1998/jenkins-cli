@@ -1,4 +1,12 @@
-import { chmod, copyFile, mkdir, mkdtemp, rename, rm } from "node:fs/promises";
+import {
+  chmod,
+  copyFile,
+  mkdir,
+  mkdtemp,
+  readdir,
+  rename,
+  rm,
+} from "node:fs/promises";
 import { constants, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -584,19 +592,12 @@ async function startNativeJenkins(fixture: string): Promise<{
   await mkdir(initDir, { recursive: true });
   await mkdir(pluginsDir, { recursive: true });
   await copyFile(fixture, join(initDir, "01-integration.groovy"));
-  await runChecked(
-    [
-      "java",
-      "-jar",
-      pluginManager,
-      "--war",
-      war,
-      "--plugin-file",
-      join(fixtureDir, "plugins.txt"),
-      "--plugin-download-directory",
-      pluginsDir,
-    ],
-    { inherit: true },
+  await populateNativePlugins(
+    toolRoot,
+    pluginManager,
+    war,
+    join(fixtureDir, "plugins.txt"),
+    pluginsDir,
   );
 
   const portProbe = Bun.serve({
@@ -640,6 +641,79 @@ async function startNativeJenkins(fixture: string): Promise<{
     stderr: "inherit",
   });
   return { process: processHandle, jenkinsUrl };
+}
+
+async function populateNativePlugins(
+  toolRoot: string,
+  pluginManager: string,
+  war: string,
+  pluginsFile: string,
+  destinationDir: string,
+): Promise<void> {
+  const pluginsHash = new Bun.CryptoHasher("sha256")
+    .update(await Bun.file(pluginsFile).arrayBuffer())
+    .digest("hex")
+    .slice(0, 16);
+  const cacheDir = join(toolRoot, `plugins-${JENKINS_VERSION}-${pluginsHash}`);
+  const sentinel = join(cacheDir, ".complete");
+
+  const cachedFiles = async (): Promise<string[] | null> => {
+    if (!(await Bun.file(sentinel).exists())) return null;
+    const files = (await readdir(cacheDir)).filter(
+      (name) => name.endsWith(".jpi") || name.endsWith(".hpi"),
+    );
+    return files.length > 0 ? files : null;
+  };
+
+  let files = await cachedFiles();
+  if (!files) {
+    const staging = `${cacheDir}.${process.pid}.tmp`;
+    await rm(staging, { recursive: true, force: true });
+    await mkdir(staging, { recursive: true });
+    try {
+      await runChecked(
+        [
+          "java",
+          "-jar",
+          pluginManager,
+          "--war",
+          war,
+          "--plugin-file",
+          pluginsFile,
+          "--plugin-download-directory",
+          staging,
+        ],
+        { inherit: true },
+      );
+      await Bun.write(join(staging, ".complete"), `${pluginsHash}\n`);
+      if (!(await cachedFiles())) {
+        await rm(cacheDir, { recursive: true, force: true });
+        await rename(staging, cacheDir);
+      } else {
+        await rm(staging, { recursive: true, force: true });
+      }
+    } catch (error) {
+      await rm(staging, { recursive: true, force: true });
+      files = await cachedFiles();
+      if (!files) throw error;
+    }
+    files ??= await cachedFiles();
+    if (!files) {
+      throw new Error(
+        `No Jenkins plugin archives were downloaded into ${cacheDir}.`,
+      );
+    }
+  } else {
+    console.log(
+      `Using ${files.length} cached Jenkins plugins from ${cacheDir}`,
+    );
+  }
+
+  await Promise.all(
+    files.map((name) =>
+      copyFile(join(cacheDir, name), join(destinationDir, name)),
+    ),
+  );
 }
 
 async function ensureDownload(
