@@ -1,4 +1,10 @@
 import { describe, expect, test } from "bun:test";
+import { readdir } from "node:fs/promises";
+import { join } from "node:path";
+import {
+  CONTRACT_MUTATIONS,
+  NETWORK_MUTATIONS,
+} from "../scripts/test-mutation";
 import { runNativeExecutable } from "./helpers.native-executable";
 import {
   completedLineEnd,
@@ -91,5 +97,38 @@ describe("macOS interactive integration harness", () => {
     expect(env.JENKINS_CLI_EXPECT_TEXT_2).toBe("Action for cli-no-params");
     expect(env.JENKINS_CLI_EXPECT_INPUT_2).toBe("");
     expect(env.JENKINS_CLI_EXPECT_STEP_COUNT).toBe("3");
+  });
+});
+
+describe("integration suite and mutation canary invariants", () => {
+  test("every tests/integration/*.test.ts file is registered in a runner", async () => {
+    const entries = (await readdir("tests/integration"))
+      .filter((name) => name.endsWith(".test.ts"))
+      .toSorted();
+    expect(entries.length).toBeGreaterThan(0);
+
+    const runnerSources = [
+      await Bun.file("scripts/test-jenkins-integration.ts").text(),
+      await Bun.file("scripts/test-mutation.ts").text(),
+    ].join("\n");
+
+    const unregistered = entries.filter(
+      (name) => !runnerSources.includes(`"tests/integration/${name}"`),
+    );
+    expect(unregistered).toEqual([]);
+  });
+
+  test("every contract and network mutation canary snippet matches its target file once", async () => {
+    const mutations = [...CONTRACT_MUTATIONS, ...NETWORK_MUTATIONS];
+    expect(mutations.length).toBeGreaterThan(0);
+
+    for (const mutation of mutations) {
+      const source = await Bun.file(join(mutation.file)).text();
+      const matches = source.split(mutation.original).length - 1;
+      expect(
+        { name: mutation.name, file: mutation.file, matches },
+        `Mutation "${mutation.name}" must match ${mutation.file} exactly once`,
+      ).toEqual({ name: mutation.name, file: mutation.file, matches: 1 });
+    }
   });
 });
