@@ -71,6 +71,8 @@ pub enum Command {
     Queue(QueueArgs),
     /// Show Jenkins agents and executor usage
     Nodes(NodesArgs),
+    /// Open a Jenkins job or build in the default browser
+    Open(OpenArgs),
     /// Run a Pipeline build again with an edited Jenkinsfile
     #[command(after_help = REPLAY_HELP)]
     Replay(ReplayArgs),
@@ -395,9 +397,15 @@ pub struct LogsArgs {
     /// Show N lines around each --grep match
     #[arg(long, value_parser = yargs_number)]
     pub context: Option<f64>,
+    /// Stop emitting after N bytes of log output (e.g. 65536, 64KB, 1MB)
+    #[arg(long)]
+    pub max_bytes: Option<String>,
+    /// Stop emitting after N lines of log output
+    #[arg(long, value_parser = yargs_number)]
+    pub max_lines: Option<f64>,
 }
 
-#[derive(Args, Debug, Clone, PartialEq, Eq)]
+#[derive(Args, Debug, Clone, PartialEq)]
 pub struct TestsArgs {
     #[command(flatten)]
     pub job: JobArgs,
@@ -410,6 +418,12 @@ pub struct TestsArgs {
     /// Show failing test cases, messages, and stack traces
     #[arg(long, action = ArgAction::Set, default_value_t = false)]
     pub failed: bool,
+    /// Compare test outcomes against the previous completed build
+    #[arg(long, action = ArgAction::Set, default_value_t = false)]
+    pub diff: bool,
+    /// Show the N slowest test cases
+    #[arg(long, value_parser = yargs_number)]
+    pub slowest: Option<f64>,
 }
 
 #[derive(Args, Debug, Clone, PartialEq, Eq)]
@@ -494,6 +508,24 @@ pub struct NodesArgs {
     /// Show only offline nodes
     #[arg(long, action = ArgAction::Set, default_value_t = false)]
     pub offline_only: bool,
+    #[command(flatten)]
+    pub json: JsonArg,
+}
+
+#[derive(Args, Debug, Clone, PartialEq, Eq)]
+pub struct OpenArgs {
+    #[command(flatten)]
+    pub job: JobArgs,
+    #[command(flatten)]
+    pub build: BuildArg,
+    #[command(flatten)]
+    pub build_url: BuildUrlArg,
+    /// Open the build's console log page
+    #[arg(long, action = ArgAction::Set, default_value_t = false)]
+    pub logs: bool,
+    /// Open the build's test report page
+    #[arg(long, action = ArgAction::Set, default_value_t = false)]
+    pub tests: bool,
     #[command(flatten)]
     pub json: JsonArg,
 }

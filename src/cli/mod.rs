@@ -216,6 +216,7 @@ async fn run_command(cli: &Cli, norm: &[String], ctx: &Context) -> Result<u8, Cl
         Some(Command::History(a)) => cmd::history::run(ctx, &cli.global, a).await,
         Some(Command::Queue(a)) => cmd::queue::run(ctx, &cli.global, a).await,
         Some(Command::Nodes(a)) => cmd::nodes::run(ctx, &cli.global, a).await,
+        Some(Command::Open(a)) => cmd::open::run(ctx, &cli.global, a).await,
         Some(Command::Cancel(a)) => cmd::cancel::run(ctx, &cli.global, a).await,
         Some(Command::Annotate(a)) => cmd::annotate::run(ctx, &cli.global, a).await,
         Some(Command::Input { command }) => cmd::input::run(ctx, &cli.global, command).await,

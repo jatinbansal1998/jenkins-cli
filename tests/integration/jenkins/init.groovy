@@ -160,6 +160,46 @@ XML
 successfulTestResultsJob.getPublishersList().add(new JUnitResultArchiver("test-results.xml"))
 successfulTestResultsJob.save()
 
+def testDiffJob = jenkins.createProject(FreeStyleProject.class, "cli-test-diff")
+testDiffJob.addProperty(new ParametersDefinitionProperty([
+  new ChoiceParameterDefinition("PHASE", ["first", "second", "none"] as String[], "Which synthetic JUnit report to publish")
+]))
+testDiffJob.getBuildersList().add(new Shell('''set -eu
+if [ "$PHASE" = "none" ]; then
+  rm -f test-results.xml
+  exit 1
+elif [ "$PHASE" = "first" ]; then
+cat > test-results.xml <<'XML'
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="checkout" tests="3" failures="2" skipped="0" time="0.65">
+  <testcase classname="DiffTest" name="alpha" time="0.05"/>
+  <testcase classname="DiffTest" name="beta" time="0.40">
+    <failure message="beta broken">java.lang.AssertionError: beta broken</failure>
+  </testcase>
+  <testcase classname="DiffTest" name="gamma" time="0.20">
+    <failure message="gamma broken">java.lang.AssertionError: gamma broken</failure>
+  </testcase>
+</testsuite>
+XML
+else
+cat > test-results.xml <<'XML'
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="checkout" tests="4" failures="2" skipped="0" time="1.85">
+  <testcase classname="DiffTest" name="alpha" time="0.10">
+    <failure message="alpha regressed">java.lang.AssertionError: alpha regressed</failure>
+  </testcase>
+  <testcase classname="DiffTest" name="beta" time="0.50">
+    <failure message="beta still broken">java.lang.AssertionError: beta still broken</failure>
+  </testcase>
+  <testcase classname="DiffTest" name="gamma" time="0.05"/>
+  <testcase classname="DiffTest" name="delta" time="1.20"/>
+</testsuite>
+XML
+fi
+'''))
+testDiffJob.getPublishersList().add(new JUnitResultArchiver("test-results.xml"))
+testDiffJob.save()
+
 def matrixTestResultsJob = jenkins.createProject(MatrixProject.class, "cli-matrix-test-results")
 matrixTestResultsJob.setAxes(new AxisList(new TextAxis("os", ["linux"])))
 matrixTestResultsJob.getBuildersList().add(new Shell('''set -eu

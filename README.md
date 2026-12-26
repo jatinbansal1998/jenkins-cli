@@ -114,7 +114,7 @@ such as `status` and `logs` use the latest build unless you select one explicitl
 | Task            | Commands                                                                                                                           |
 | --------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
 | Monitor work    | `queue` (`--running`), `nodes`, `wait` (`--stop-on-input`)                                                                         |
-| Inspect a build | `status` (`--changes`), `history`, `logs`, `tests`, `artifacts`                                                                    |
+| Inspect a build | `status` (`--changes`), `history`, `logs` (`--max-bytes`, `--max-lines`), `tests` (`--diff`, `--slowest`), `artifacts`, `open`     |
 | Change work     | `build` (`--rerun`, `--from-stage`, `--logs`), `cancel` (`--force`, `--all`), `annotate`, `replay`, `input approve`, `input abort` |
 | Manage items    | `job params`, `job config`, `job create`                                                                                           |
 | Check a change  | `lint`                                                                                                                             |

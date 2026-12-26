@@ -597,6 +597,26 @@ fn consolidated_command_validations_fail_fast_with_exit_2() {
             "Specify at least one change: --name, --description, --keep, or --no-keep.",
         ),
         (
+            &["tests", "api", "--slowest", "0", "--non-interactive"],
+            "Invalid --slowest value.",
+        ),
+        (
+            &["logs", "api", "--max-bytes", "0", "--non-interactive"],
+            "Invalid --max-bytes value.",
+        ),
+        (
+            &["logs", "api", "--max-lines", "0", "--non-interactive"],
+            "Invalid --max-lines value.",
+        ),
+        (
+            &["open", "api", "--logs", "--tests", "--non-interactive"],
+            "Use either --logs or --tests, not both.",
+        ),
+        (
+            &["artifacts", "api", "--dest", "./out", "--json"],
+            "--dest and --force require --download or --artifact.",
+        ),
+        (
             &["status", "api", "--limit", "5", "--non-interactive"],
             "--limit requires --changes.",
         ),

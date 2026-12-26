@@ -44,6 +44,10 @@ pub fn spawn_detached_with_stdin(args: &[&str], stdin_data: Option<&str>) -> std
 /// Opens `url` in the default browser; false when the launcher could not
 /// start or exited non-zero.
 pub fn open_in_browser(url: &str) -> bool {
+    #[cfg(target_os = "linux")]
+    if !has_linux_browser_env() {
+        return false;
+    }
     let (program, args) = browser_command(url, std::env::consts::OS);
     Command::new(program)
         .args(args)
@@ -52,6 +56,13 @@ pub fn open_in_browser(url: &str) -> bool {
         .stderr(Stdio::null())
         .status()
         .is_ok_and(|status| status.success())
+}
+
+#[cfg(target_os = "linux")]
+fn has_linux_browser_env() -> bool {
+    ["DISPLAY", "WAYLAND_DISPLAY", "BROWSER"]
+        .iter()
+        .any(|key| std::env::var_os(key).is_some_and(|v| !v.is_empty()))
 }
 
 /// The launcher for `os` (`std::env::consts::OS`).

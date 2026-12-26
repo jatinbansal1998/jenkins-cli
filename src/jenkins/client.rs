@@ -76,6 +76,12 @@ pub struct HistoryDetail {
     pub change_limit: Option<u64>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TestReportDetail {
+    pub include_failures: bool,
+    pub include_cases: bool,
+}
+
 fn change_set_tree(limit: u64, include_paths: bool) -> String {
     let paths = if include_paths {
         format!(",affectedPaths{{0,{}}}", MAX_CHANGE_PATHS + 1)
@@ -764,16 +770,21 @@ impl JenkinsClient {
     pub async fn get_test_report(
         &self,
         build_url: &str,
-        include_failures: bool,
+        detail: TestReportDetail,
         build_number: Option<i64>,
         build_result: Option<String>,
     ) -> Result<BuildTestReport, CliError> {
         let report_url = join_url(build_url, "testReport/");
-        let suite =
-            "suites[name,cases[className,name,status,duration,errorDetails,errorStackTrace]]";
-        let fields = if include_failures {
+        let fields = if detail.include_failures {
+            let suite =
+                "suites[name,cases[className,name,status,duration,errorDetails,errorStackTrace]]";
             format!(
-                "failCount,passCount,skipCount,totalCount,duration,{suite},childReports[result[{suite}]]"
+                "failCount,passCount,skipCount,totalCount,duration,{suite},childReports[child[url],result[{suite}]]"
+            )
+        } else if detail.include_cases {
+            let suite = "suites[name,cases[className,name,status,duration]]";
+            format!(
+                "failCount,passCount,skipCount,totalCount,duration,{suite},childReports[child[url],result[{suite}]]"
             )
         } else {
             "failCount,passCount,skipCount,totalCount,duration".into()
@@ -834,7 +845,8 @@ impl JenkinsClient {
                 build_number,
                 build_result,
                 report_url,
-                include_failures,
+                include_failures: detail.include_failures,
+                include_cases: detail.include_cases,
             },
         )
     }
