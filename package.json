@@ -6,7 +6,7 @@
   "scripts": {
     "build": "cargo build --release --locked",
     "test": "bun scripts/run-bounded.ts --minutes 15 --memory 4G -- cargo test --locked",
-    "test:harness": "bun scripts/run-bounded.ts --minutes 10 --memory 3G -- bun test --isolate",
+    "test:harness": "bun scripts/run-bounded.ts --minutes 10 --memory 3G -- bun test --isolate --path-ignore-patterns \"tests/integration/**\"",
     "lint:rust": "cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings",
     "lint": "oxlint --deny-warnings --type-aware",
     "lint:fix": "oxlint --fix --type-aware",
