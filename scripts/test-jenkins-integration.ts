@@ -686,12 +686,9 @@ async function populateNativePlugins(
         { inherit: true },
       );
       await Bun.write(join(staging, ".complete"), `${pluginsHash}\n`);
-      if (!(await cachedFiles())) {
-        await rm(cacheDir, { recursive: true, force: true });
-        await rename(staging, cacheDir);
-      } else {
-        await rm(staging, { recursive: true, force: true });
-      }
+      // Publish atomically without removing an existing completed cache; if a
+      // concurrent run published first, rename fails and catch reuses it.
+      await rename(staging, cacheDir);
     } catch (error) {
       await rm(staging, { recursive: true, force: true });
       files = await cachedFiles();
