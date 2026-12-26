@@ -123,7 +123,10 @@ describe("integration suite and mutation canary invariants", () => {
     expect(mutations.length).toBeGreaterThan(0);
 
     for (const mutation of mutations) {
-      const source = await Bun.file(join(mutation.file)).text();
+      const source = (await Bun.file(join(mutation.file)).text()).replaceAll(
+        "\r\n",
+        "\n",
+      );
       const matches = source.split(mutation.original).length - 1;
       expect(
         { name: mutation.name, file: mutation.file, matches },
