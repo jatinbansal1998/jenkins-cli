@@ -1,13 +1,11 @@
 //! `build --from-stage <stage>`: restart a completed Declarative Pipeline
 //! from a named stage, optionally watching it or streaming its logs.
 
-use std::time::{Duration, Instant};
-
 use serde::Serialize;
 
 use super::build::{finish_watch, follow_triggered_build_logs, watch_triggered};
 use super::input::{JsonInputAction, json_input_action};
-use super::{ActiveBuild, build_selector};
+use super::{ActiveBuild, LOCATE_TIMEOUT_MS, build_selector, locate_caused_build};
 use crate::cli::commands::BuildArgs;
 use crate::context::Context;
 use crate::error::{CliError, ErrorCode};
@@ -18,9 +16,6 @@ use crate::jobs::state::record_recent_job;
 use crate::output::{emit_json_success, print_ok, print_warning};
 use crate::session::{OutputMode, Session};
 use crate::targets::{ResolvedTarget, SelectorArgs, resolve_build_selector};
-
-const LOCATE_TIMEOUT_MS: u64 = 10_000;
-const LOCATE_POLL_MS: u64 = 500;
 
 struct RestartSource {
     job_url: String,
@@ -113,9 +108,16 @@ pub async fn run_build_restart(
         _ => {}
     }
 
-    let started =
-        locate_restarted_build(session, &source, &stage, after_build_number, after_queue_id)
-            .await?;
+    let started = locate_caused_build(|| {
+        session.client.find_restarted_build(
+            &source.job_url,
+            source.build_number,
+            &stage,
+            after_build_number,
+            after_queue_id,
+        )
+    })
+    .await?;
     if started.is_none() {
         match &submission {
             PostSubmission::Accepted => {}
@@ -324,32 +326,6 @@ fn resolve_stage_name(
                     .join(", ")
             )],
         )),
-    }
-}
-
-async fn locate_restarted_build(
-    session: &Session,
-    source: &RestartSource,
-    stage: &str,
-    after_build_number: i64,
-    after_queue_id: i64,
-) -> Result<Option<TriggerBuildResult>, CliError> {
-    let deadline = Instant::now() + Duration::from_millis(LOCATE_TIMEOUT_MS);
-    loop {
-        let found = session
-            .client
-            .find_restarted_build(
-                &source.job_url,
-                source.build_number,
-                stage,
-                after_build_number,
-                after_queue_id,
-            )
-            .await?;
-        if found.is_some() || Instant::now() >= deadline {
-            return Ok(found);
-        }
-        tokio::time::sleep(Duration::from_millis(LOCATE_POLL_MS)).await;
     }
 }
 

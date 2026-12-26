@@ -238,17 +238,6 @@ pub fn format_local_timestamp_or(timestamp_ms: Option<i64>, fallback: &str) -> S
         )
 }
 
-/// `YYYY-MM-DD HH:MM` in local time, or `unknown`.
-pub fn format_local_timestamp(timestamp_ms: Option<i64>) -> String {
-    use chrono::{Local, TimeZone};
-    timestamp_ms
-        .and_then(|ms| Local.timestamp_millis_opt(ms).single())
-        .map_or_else(
-            || "unknown".to_string(),
-            |t| t.format("%Y-%m-%d %H:%M").to_string(),
-        )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

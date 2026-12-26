@@ -27,13 +27,14 @@ pub mod trigger;
 pub mod wait;
 
 use std::cell::Cell;
+use std::time::{Duration, Instant};
 
 use crate::cli::args::{GlobalArgs, JobArgs};
 use crate::cli::commands::BuildTargetArgs;
 use crate::context::Context;
 use crate::error::{CliError, ErrorCode};
 use crate::flows::{ActionEffect, MenuAction};
-use crate::jenkins::models::BuildPermalink;
+use crate::jenkins::models::{BuildPermalink, TriggerBuildResult};
 use crate::session::Session;
 use crate::targets::{ResolvedTarget, SelectorArgs, parse_build_selection, resolve_job_target};
 use crate::watch::started_triggered_build;
@@ -319,4 +320,25 @@ pub fn parse_limit(value: Option<f64>) -> Result<Option<usize>, CliError> {
         ));
     }
     Ok(Some(value as usize))
+}
+
+pub(crate) const LOCATE_TIMEOUT_MS: u64 = 10_000;
+const LOCATE_POLL_MS: u64 = 500;
+
+/// Polls `find` until a caused build or queue item appears, or the locate window expires.
+pub(crate) async fn locate_caused_build<F, Fut>(
+    mut find: F,
+) -> Result<Option<TriggerBuildResult>, CliError>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<Option<TriggerBuildResult>, CliError>>,
+{
+    let deadline = Instant::now() + Duration::from_millis(LOCATE_TIMEOUT_MS);
+    loop {
+        let found = find().await?;
+        if found.is_some() || Instant::now() >= deadline {
+            return Ok(found);
+        }
+        tokio::time::sleep(Duration::from_millis(LOCATE_POLL_MS)).await;
+    }
 }

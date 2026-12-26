@@ -17,7 +17,7 @@ responses, never hand-written ones:
 
 | Fixtures                           | Recorded by                                                                                                                                  | Rerecord                                                               |
 | ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| `tests/fixtures/jenkins-recorded/` | `tests/integration/jenkins-recordings.test.ts`, against the disposable controller; without the variable it checks the recordings still match | `JENKINS_RECORD_FIXTURES=1 bun run test:integration:jenkins --shard 1` |
+| `tests/fixtures/jenkins-recorded/` | `tests/integration/jenkins-recordings.test.ts`, against the disposable controller; without the variable it checks the recordings still match | `JENKINS_RECORD_FIXTURES=1 bun run test:integration:jenkins --shard 3` |
 | `tests/fixtures/github-recorded/`  | `scripts/record-github-fixtures.ts`, unauthenticated GETs to GitHub's public release API                                                     | `bun scripts/record-github-fixtures.ts`                                |
 
 Each recorder's header comment says what it scrubs. A test that needs a case
@@ -31,9 +31,10 @@ bun run format:check && bun run lint && bun run typecheck
 bun run test:harness
 ```
 
-Use `bun run test:harness`, not bare `bun test`. The script passes `--isolate`
-to prevent module mocks leaking between files. To run individual checks, use
-the scripts in [package.json](../package.json).
+Use `bun run test:harness`, not bare `bun test`. The script runs under
+`scripts/run-bounded.ts` with wall-clock and memory caps and passes `--isolate`
+to isolate per-file state. To run individual checks, use the scripts in
+[package.json](../package.json).
 
 ## Disposable Jenkins
 
