@@ -227,10 +227,6 @@ pub fn json_error_line(error: &CliError) -> String {
     })
 }
 
-pub fn json_log_event_line(event: &JsonLogEvent) -> String {
-    to_json_line(event)
-}
-
 pub fn emit_json_success<T: Serialize>(command: &str, data: &T) {
     emit_json_success_with(command, JsonMeta::default(), data);
 }
@@ -307,7 +303,7 @@ mod tests {
             stage: Some(stage),
         };
         assert_eq!(
-            json_log_event_line(&start),
+            to_json_line(&start),
             "{\"type\":\"start\",\"buildUrl\":\"https://ci/job/a/1/\",\"buildNumber\":1,\"offset\":0,\"stage\":{\"stageId\":\"6\",\"stageName\":\"Test\",\"path\":\"Test\"}}\n"
         );
         let chunk = JsonLogEvent::Chunk {
@@ -318,7 +314,7 @@ mod tests {
             stage: None,
         };
         assert_eq!(
-            json_log_event_line(&chunk),
+            to_json_line(&chunk),
             "{\"type\":\"chunk\",\"offset\":0,\"nextOffset\":3,\"text\":\"hi\\n\",\"more\":true}\n"
         );
         let complete = JsonLogEvent::Complete {
@@ -329,14 +325,14 @@ mod tests {
             truncated: None,
         };
         assert_eq!(
-            json_log_event_line(&complete),
+            to_json_line(&complete),
             "{\"type\":\"complete\",\"buildUrl\":\"u\",\"offset\":3,\"result\":null}\n"
         );
         let error = JsonLogEvent::Error {
             error: JsonErrorBody::from_error(&CliError::usage("bad", vec![])),
         };
         assert_eq!(
-            json_log_event_line(&error),
+            to_json_line(&error),
             "{\"type\":\"error\",\"error\":{\"code\":\"INVALID_USAGE\",\"message\":\"bad\",\"hints\":[]}}\n"
         );
     }

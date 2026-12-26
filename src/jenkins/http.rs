@@ -295,10 +295,6 @@ impl Http {
         ))
     }
 
-    pub fn json_headers(&self) -> Result<Vec<(String, String)>, CliError> {
-        self.auth_headers(Some("application/json"))
-    }
-
     pub(crate) fn auth_headers(
         &self,
         accept: Option<&str>,

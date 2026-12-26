@@ -529,21 +529,6 @@ pub fn transform_log_body<'a>(
     Some(out)
 }
 
-pub fn transform_log_line(
-    line: &str,
-    plain: bool,
-    strip_notes: bool,
-    no_timestamps: bool,
-) -> Option<String> {
-    let body = strip_line_ending(line);
-    let ending = line.get(body.len()..).unwrap_or("");
-    let out = transform_log_body(body, plain, strip_notes, no_timestamps)?;
-    let mut result = String::with_capacity(out.len() + ending.len());
-    result.push_str(&out);
-    result.push_str(ending);
-    Some(result)
-}
-
 pub fn parse_timestamp_response(value: Option<&str>) -> Option<i64> {
     parse_js_date(value?.split('\n').map(str::trim).find(|l| !l.is_empty())?)
 }
@@ -585,22 +570,33 @@ mod tests {
 
     #[test]
     fn plain_drops_metadata_ansi_and_pipeline_framing() {
-        let line = "\u{1b}[8mha:////abc\u{1b}[0m\u{1b}[32mok\u{1b}[0m\n";
+        let body = strip_line_ending("\u{1b}[8mha:////abc\u{1b}[0m\u{1b}[32mok\u{1b}[0m\n");
         assert_eq!(
-            transform_log_line(line, true, false, false).unwrap(),
-            "ok\n"
+            transform_log_body(body, true, false, false).as_deref(),
+            Some("ok")
         );
         assert_eq!(
-            transform_log_line(line, false, true, false).unwrap(),
-            "\u{1b}[32mok\u{1b}[0m\n"
+            transform_log_body(body, false, true, false).as_deref(),
+            Some("\u{1b}[32mok\u{1b}[0m")
         );
         assert_eq!(
-            transform_log_line("[12:00:01] [Pipeline] sh\n", true, false, false),
+            transform_log_body(
+                strip_line_ending("[12:00:01] [Pipeline] sh\n"),
+                true,
+                false,
+                false
+            ),
             None
         );
         assert_eq!(
-            transform_log_line("[2026-01-01T00:00:00.000Z]  hi\r\n", false, false, true).unwrap(),
-            "hi\r\n"
+            transform_log_body(
+                strip_line_ending("[2026-01-01T00:00:00.000Z]  hi\r\n"),
+                false,
+                false,
+                true
+            )
+            .as_deref(),
+            Some("hi")
         );
     }
 

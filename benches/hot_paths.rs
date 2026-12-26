@@ -12,7 +12,7 @@ use jenkins_cli::cli::help::{HelpContext, help_catalog, render_help};
 use jenkins_cli::cli::startup::StartupFlags;
 use jenkins_cli::cli::usage::ArgScan;
 use jenkins_cli::commands::logs::filters::{
-    filter_timestamped_log, split_log_slices, tail_log_lines, transform_log_line,
+    filter_timestamped_log, iter_log_lines, strip_line_ending, tail_log_lines, transform_log_body,
 };
 use jenkins_cli::format::locale_compare;
 use jenkins_cli::git::{self, GitContext, GitRemote};
@@ -320,9 +320,12 @@ fn main() {
         filter,
         || {
             let mut out = String::with_capacity(plain_no_ansi_log.len());
-            for line in split_log_slices(&plain_no_ansi_log) {
-                if let Some(t) = transform_log_line(line, false, true, false) {
+            for line in iter_log_lines(&plain_no_ansi_log) {
+                let body = strip_line_ending(line);
+                let ending = line.get(body.len()..).unwrap_or("");
+                if let Some(t) = transform_log_body(body, false, true, false) {
                     out.push_str(&t);
+                    out.push_str(ending);
                 }
             }
             out.len()
@@ -331,9 +334,12 @@ fn main() {
 
     record(run_bench("log_transform_plain_40k", 3, 25, filter, || {
         let mut out = String::with_capacity(large_log.len());
-        for line in split_log_slices(&large_log) {
-            if let Some(t) = transform_log_line(line, true, false, true) {
+        for line in iter_log_lines(&large_log) {
+            let body = strip_line_ending(line);
+            let ending = line.get(body.len()..).unwrap_or("");
+            if let Some(t) = transform_log_body(body, true, false, true) {
                 out.push_str(&t);
+                out.push_str(ending);
             }
         }
         out.len()
