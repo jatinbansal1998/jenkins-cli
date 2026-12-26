@@ -46,6 +46,7 @@ const INTEGRATION_SHARDS = [
     "tests/integration/jenkins.test.ts",
     "tests/integration/jenkins-crumbs.test.ts",
     "tests/integration/jenkins-regressions.test.ts",
+    "tests/integration/jenkins-pipeline-controls.test.ts",
   ],
   [
     "tests/integration/jenkins-recordings.test.ts",
