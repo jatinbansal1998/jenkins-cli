@@ -44,7 +44,7 @@ struct JsonInputBuild {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct JsonInputAction {
+pub(crate) struct JsonInputAction {
     id: String,
     message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -907,7 +907,7 @@ fn json_input_build(target: &InputBuild) -> JsonInputBuild {
     }
 }
 
-fn json_input_action(action: &PendingInputAction) -> JsonInputAction {
+pub(crate) fn json_input_action(action: &PendingInputAction) -> JsonInputAction {
     JsonInputAction {
         id: action.id.clone(),
         message: action.message.clone(),

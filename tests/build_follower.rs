@@ -239,6 +239,16 @@ async fn follow(server: &MockServer, follower: &mut BuildFollower<'_>) -> Vec<St
             FollowEvent::Waiting { .. } => "Waiting".to_string(),
             FollowEvent::Started { build_url } => format!("Started {}", local(&build_url)),
             FollowEvent::Running(status) => format!("Running #{:?}", status.build_number),
+            FollowEvent::PausedForInput {
+                status, actions, ..
+            } => {
+                let ids = actions
+                    .iter()
+                    .map(|a| a.id.as_str())
+                    .collect::<Vec<_>>()
+                    .join(",");
+                format!("PausedForInput #{:?} [{ids}]", status.build_number)
+            }
             FollowEvent::Finished { status, build_url } => format!(
                 "Finished #{:?} {} {}",
                 status.build_number,
@@ -622,4 +632,85 @@ async fn a_timeout_shorter_than_the_poll_interval_ends_the_follow_on_time() {
     };
     let mut follower = BuildFollower::new(&session, target, Some(60_000), Some(200), None);
     assert_eq!(follow(&server, &mut follower).await, ["Queued", "TimedOut"]);
+}
+
+/// A Pipeline paused at an `input` step reports `PAUSED_PENDING_INPUT` in
+/// `wfapi/describe` while `building` stays true. The follower surfaces it as
+/// `PausedForInput` with the pending actions and resumes `Running`/`Finished`
+/// once the input clears.
+#[tokio::test]
+async fn a_pipeline_paused_at_an_input_step_emits_paused_for_input_until_resumed() {
+    let server = MockServer::start().await;
+    let cache = TempDir::new().unwrap();
+    let job_path = "/job/cli-pipeline-input/";
+    serve_build(
+        &server,
+        job_path,
+        4,
+        vec![
+            build_status(4, None),
+            build_status(4, None),
+            build_status(4, Some("SUCCESS")),
+        ],
+    )
+    .await;
+    serve(
+        &server,
+        &format!("{job_path}4/wfapi/describe"),
+        None,
+        vec![
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "status": "PAUSED_PENDING_INPUT",
+                "stages": [
+                    { "id": "6", "name": "Approval", "status": "PAUSED_PENDING_INPUT" }
+                ]
+            })),
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "status": "IN_PROGRESS",
+                "stages": [
+                    { "id": "6", "name": "Approval", "status": "SUCCESS" },
+                    { "id": "12", "name": "Ship", "status": "IN_PROGRESS" }
+                ]
+            })),
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "status": "SUCCESS",
+                "stages": [
+                    { "id": "6", "name": "Approval", "status": "SUCCESS" },
+                    { "id": "12", "name": "Ship", "status": "SUCCESS" }
+                ]
+            })),
+        ],
+    )
+    .await;
+    Mock::given(method("GET"))
+        .and(path(format!("{job_path}4/wfapi/pendingInputActions")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+            {
+                "id": "ReleaseProd",
+                "message": "Deploy to prod?",
+                "proceedText": "Ship it",
+                "inputs": [],
+                "proceedUrl": format!("{job_path}4/wfapi/inputSubmit?inputId=ReleaseProd"),
+                "abortUrl": format!("{job_path}4/input/ReleaseProd/abort")
+            }
+        ])))
+        .mount(&server)
+        .await;
+
+    let session = session(&server, &cache);
+    let build = format!("{job_path}4/");
+    let target = FollowTarget::Build {
+        job_url: None,
+        build_url: format!("{}{build}", server.uri()),
+        build_number: Some(4),
+    };
+    let mut follower = BuildFollower::new(&session, target, INTERVAL_MS, None, None);
+    assert_eq!(
+        follow(&server, &mut follower).await,
+        [
+            "PausedForInput #Some(4) [ReleaseProd]".to_string(),
+            "Running #Some(4)".to_string(),
+            format!("Finished #Some(4) SUCCESS {build}"),
+        ]
+    );
 }

@@ -6,18 +6,22 @@ use std::time::Instant;
 
 use serde::Serialize;
 
+use super::auth::shell_escape;
+use super::input::{JsonInputAction, json_input_action};
 use super::{build_selector, command_args, open_session};
 use crate::cli::args::GlobalArgs;
 use crate::cli::commands::WaitArgs;
 use crate::context::Context;
 use crate::error::{
-    CliError, EXIT_INTERRUPTED, EXIT_SUCCESS, EXIT_TIMEOUT, exit_code_for_build_result,
+    CliError, EXIT_INTERRUPTED, EXIT_PENDING_INPUT, EXIT_SUCCESS, EXIT_TIMEOUT,
+    exit_code_for_build_result,
 };
 use crate::flows::print_menu_action_error;
 use crate::format::format_duration;
 use crate::format::json::{JsonBuild, json_build};
 use crate::format::status::{format_compact_status, format_status_details, format_status_summary};
-use crate::jenkins::models::BuildStatus;
+use crate::jenkins::models::{BuildStatus, PendingInputAction};
+use crate::jenkins::normalize::sanitize_input_text;
 use crate::jobs::state::{known_stage_total, record_known_stage_total};
 use crate::output::{emit_json_success, print_error, print_hint, print_ok};
 use crate::session::{OutputMode, Session};
@@ -46,6 +50,8 @@ pub struct WaitResult {
     pub cancelled: bool,
     pub cancel_issued: bool,
     pub timed_out: bool,
+    pub paused_for_input: bool,
+    pub pending_inputs: Vec<PendingInputAction>,
     pub status: Option<BuildStatus>,
 }
 
@@ -62,6 +68,8 @@ impl WaitResult {
     pub fn exit_code(&self) -> u8 {
         if self.timed_out {
             EXIT_TIMEOUT
+        } else if self.paused_for_input {
+            EXIT_PENDING_INPUT
         } else if self.cancelled {
             EXIT_INTERRUPTED
         } else if self.cancel_issued {
@@ -78,6 +86,7 @@ pub struct WaitOptions {
     pub timeout_ms: Option<u64>,
     pub spinner: bool,
     pub suppress_output: bool,
+    pub stop_on_input: bool,
     pub style: WatchStyle,
 }
 
@@ -86,6 +95,8 @@ pub struct WaitOptions {
 struct WaitJson {
     result: String,
     build: JsonBuild,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pending_inputs: Option<Vec<JsonInputAction>>,
     waited_ms: u128,
 }
 
@@ -98,31 +109,43 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &WaitArgs) -> Result<
         &selector(args)?,
         args.interval.interval.as_deref(),
         args.timeout.as_deref(),
+        args.stop_on_input,
         !session.interactive(),
         session.mode == OutputMode::Json,
     )
     .await?;
     if session.mode == OutputMode::Json {
         let status = result.status.clone().unwrap_or_default();
-        // TIMEOUT is the wait's outcome, not the build's: a started build is still running.
+        // TIMEOUT and PAUSED_PENDING_INPUT are wait outcomes, not finished build results.
+        let still_running = result.timed_out || result.paused_for_input;
         let build = json_build(&BuildStatus {
             build_number: result.build_number,
             build_url: result.build_url.clone(),
-            result: (!result.timed_out).then(|| result.result.clone()),
-            building: result.timed_out && result.build_number.is_some(),
+            result: (!still_running).then(|| result.result.clone()),
+            building: still_running && result.build_number.is_some(),
             duration_ms: status.duration_ms,
             queue_time_ms: status.queue_time_ms,
             parameters: status.parameters,
             branch: status.branch,
             revisions: status.revisions,
+            stages: status.stages,
             triggered_by: status.triggered_by,
+            paused_for_input: result.paused_for_input,
             ..BuildStatus::default()
+        });
+        let pending_inputs = result.paused_for_input.then(|| {
+            result
+                .pending_inputs
+                .iter()
+                .map(json_input_action)
+                .collect()
         });
         emit_json_success(
             "wait",
             &WaitJson {
                 result: result.result.clone(),
                 build,
+                pending_inputs,
                 waited_ms: started_at.elapsed().as_millis(),
             },
         );
@@ -159,18 +182,21 @@ pub async fn watch_from_menu(
         None,
         false,
         false,
+        false,
     )
     .await
 }
 
 /// Resolves the selector and waits, as `runWait` does for `wait` itself and
 /// for `status --watch`. `json` keeps stdout for the document.
+#[allow(clippy::too_many_arguments)]
 pub async fn run_wait(
     ctx: &Context,
     session: &Session,
     selector: &SelectorArgs,
     interval: Option<&str>,
     timeout: Option<&str>,
+    stop_on_input: bool,
     non_interactive: bool,
     json: bool,
 ) -> Result<WaitResult, CliError> {
@@ -216,6 +242,7 @@ pub async fn run_wait(
             timeout_ms,
             spinner: !json && !non_interactive && ctx.stdout_is_tty,
             suppress_output: json,
+            stop_on_input,
             style: WatchStyle::Wait,
         },
     )
@@ -269,6 +296,7 @@ pub async fn wait_for_build(
         &mut spinner,
         &prompt,
         emit_output,
+        options.stop_on_input,
         options.style,
     )
     .await;
@@ -291,6 +319,7 @@ async fn run_follow_loop(
     spinner: &mut Option<WatchSpinner>,
     prompt: &str,
     emit_output: bool,
+    stop_on_input: bool,
     style: WatchStyle,
 ) -> Result<WaitResult, CliError> {
     let is_build = style == WatchStyle::Build;
@@ -304,6 +333,7 @@ async fn run_follow_loop(
     };
     let mut known_total_stages = stage_total(follower.build_url());
     let mut cancel_issued = false;
+    let mut last_paused_input_key: Option<String> = None;
     let ended = |result: &str, follower: &BuildFollower| {
         WaitResult::ended(
             result,
@@ -387,8 +417,53 @@ async fn run_follow_loop(
                 }
             }
             FollowEvent::Running(status) => {
+                last_paused_input_key = None;
                 let msg = compact_status_line(label, &status, follower, known_total_stages);
                 emit_watch_message(spinner.as_mut(), &msg, emit_output);
+            }
+            FollowEvent::PausedForInput {
+                status,
+                build_url,
+                actions,
+            } => {
+                let msg = compact_status_line(label, &status, follower, known_total_stages);
+                emit_watch_message(spinner.as_mut(), &msg, emit_output);
+                let hint = pending_input_hint(&build_url, &actions);
+                if stop_on_input {
+                    if let Some(s) = spinner.as_mut() {
+                        s.stop("Build paused for pending input.");
+                    }
+                    let number = status.build_number.or(follower.build_number());
+                    if emit_output {
+                        let suffix = number.map(|n| format!(" #{n}")).unwrap_or_default();
+                        let details =
+                            format_status_details(&status, known_total_stages, &build_url);
+                        let summary = format!("Build for {label}{suffix}: PAUSED_PENDING_INPUT");
+                        print_ok(&if details.is_empty() {
+                            summary
+                        } else {
+                            format!("{summary}\n{details}")
+                        });
+                        print_hint(&hint);
+                    }
+                    return Ok(WaitResult {
+                        result: "PAUSED_PENDING_INPUT".to_string(),
+                        build_number: number,
+                        build_url: Some(build_url),
+                        paused_for_input: true,
+                        pending_inputs: actions,
+                        status: Some(*status),
+                        ..WaitResult::default()
+                    });
+                }
+                let key = pending_input_key(&actions);
+                if emit_output && last_paused_input_key.as_deref() != Some(key.as_str()) {
+                    last_paused_input_key = Some(key);
+                    match spinner.as_mut() {
+                        Some(s) => persist_watch_message(Some(s), prompt, &hint),
+                        None => print_hint(&hint),
+                    }
+                }
             }
             FollowEvent::Finished { status, build_url } => {
                 let msg = compact_status_line(label, &status, follower, known_total_stages);
@@ -418,6 +493,58 @@ async fn run_follow_loop(
                 return Ok(WaitResult::ended("ABORTED", num, None));
             }
         }
+    }
+}
+
+fn pending_input_key(actions: &[PendingInputAction]) -> String {
+    if actions.is_empty() {
+        return "paused".to_string();
+    }
+    actions
+        .iter()
+        .map(|a| a.id.as_str())
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn pending_input_hint(build_url: &str, actions: &[PendingInputAction]) -> String {
+    let quoted_url = shell_escape(build_url);
+    match actions {
+        [only] => {
+            let id = sanitize_input_text(&only.id);
+            let quoted_id = shell_escape(&id);
+            let msg = sanitize_input_text(&only.message);
+            let desc = if msg.is_empty() {
+                format!("input \"{id}\"")
+            } else {
+                format!("input \"{id}\" ({msg})")
+            };
+            match only.parameters.as_deref() {
+                Some([]) => format!(
+                    "Build is paused at {desc}. Approve with: jenkins-cli input approve --build-url {quoted_url} --id {quoted_id} --yes"
+                ),
+                Some(_) => format!(
+                    "Build is paused at {desc} (requires parameters). Approve in Jenkins or abort with: jenkins-cli input abort --build-url {quoted_url} --id {quoted_id} --yes"
+                ),
+                None => format!(
+                    "Build is paused at {desc} (parameter details unavailable). Approve in Jenkins or abort with: jenkins-cli input abort --build-url {quoted_url} --id {quoted_id} --yes"
+                ),
+            }
+        }
+        many if !many.is_empty() => {
+            let ids = many
+                .iter()
+                .map(|a| sanitize_input_text(&a.id))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(
+                "Build is paused with {} pending inputs ({ids}). Inspect with: jenkins-cli input list --build-url {quoted_url}",
+                many.len()
+            )
+        }
+        _ => format!(
+            "Build is paused waiting for Pipeline input. Inspect with: jenkins-cli input list --build-url {quoted_url}"
+        ),
     }
 }
 
@@ -512,5 +639,40 @@ async fn finish(
         build_url: Some(final_url),
         status: Some(status),
         ..WaitResult::ended(&result, None, None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn action(
+        id: &str,
+        parameters: Option<Vec<crate::jenkins::models::PendingInputParameter>>,
+    ) -> PendingInputAction {
+        PendingInputAction {
+            id: id.to_string(),
+            message: "Deploy?".to_string(),
+            proceed_text: None,
+            proceed_url: None,
+            abort_url: None,
+            approval_url: None,
+            parameters,
+        }
+    }
+
+    #[test]
+    fn pending_input_hint_quotes_spaces_and_handles_unknown_parameters() {
+        let no_params = pending_input_hint(
+            "https://ci/job/a/1/",
+            &[action("Deploy prod", Some(vec![]))],
+        );
+        assert!(no_params.contains("input approve"), "{no_params}");
+        assert!(no_params.contains("--id 'Deploy prod'"), "{no_params}");
+
+        let unknown = pending_input_hint("https://ci/job/a/1/", &[action("Gate 1", None)]);
+        assert!(!unknown.contains("input approve"), "{unknown}");
+        assert!(unknown.contains("input abort"), "{unknown}");
+        assert!(unknown.contains("--id 'Gate 1'"), "{unknown}");
     }
 }

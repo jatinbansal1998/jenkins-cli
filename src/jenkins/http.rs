@@ -219,6 +219,18 @@ impl Http {
         self.transport_retries
     }
 
+    pub(crate) fn timeout(&self) -> Duration {
+        self.timeout
+    }
+
+    pub(crate) async fn prepare_post(&self) -> Result<(), CliError> {
+        self.api_token()?;
+        if self.use_crumb {
+            self.crumb().await?;
+        }
+        Ok(())
+    }
+
     pub fn api_token(&self) -> Result<String, CliError> {
         let mut cached = lock_mutex(&self.token);
         if let Some(token) = cached.as_ref() {
@@ -529,7 +541,11 @@ impl Http {
         }
     }
 
-    fn timeout_error(&self, context: &str, elapsed: tokio::time::error::Elapsed) -> CliError {
+    pub(crate) fn timeout_error(
+        &self,
+        context: &str,
+        elapsed: tokio::time::error::Elapsed,
+    ) -> CliError {
         CliError::new(
             ErrorCode::JenkinsTimeout,
             format!(
@@ -743,6 +759,10 @@ fn is_build_resource_context(context: &str) -> bool {
         "fetch build status"
             | "fetch build changes"
             | "fetch build logs"
+            | "fetch build annotations"
+            | "update build annotations"
+            | "update build description"
+            | "toggle build keep"
             | "list build artifacts"
             | "stop build"
     ) || context.starts_with("download artifact ")
@@ -798,7 +818,7 @@ pub fn header_text(headers: &HeaderMap, name: &str) -> Option<String> {
         .map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned())
 }
 
-fn content_type_lower(headers: &HeaderMap) -> String {
+pub(crate) fn content_type_lower(headers: &HeaderMap) -> String {
     header_text(headers, "content-type")
         .unwrap_or_default()
         .to_lowercase()

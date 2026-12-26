@@ -496,7 +496,7 @@ fn consolidated_command_validations_fail_fast_with_exit_2() {
     let cases: &[(&[&str], &str)] = &[
         (
             &["build", "api", "--build", "1", "--non-interactive"],
-            "--build and --build-url require --rerun.",
+            "--build and --build-url require --rerun or --from-stage.",
         ),
         (
             &[
@@ -508,6 +508,93 @@ fn consolidated_command_validations_fail_fast_with_exit_2() {
                 "--non-interactive",
             ],
             "--rerun reuses the source build's recorded parameters",
+        ),
+        (
+            &[
+                "build",
+                "api",
+                "--from-stage",
+                "Deploy",
+                "--rerun",
+                "--non-interactive",
+            ],
+            "Use either --rerun or --from-stage, not both.",
+        ),
+        (
+            &[
+                "build",
+                "api",
+                "--from-stage",
+                "Deploy",
+                "--param",
+                "ENV=prod",
+                "--non-interactive",
+            ],
+            "--from-stage restarts a Declarative Pipeline with its original parameters",
+        ),
+        (
+            &["build", "api", "--watch", "--logs", "--non-interactive"],
+            "Use either --watch or --logs, not both.",
+        ),
+        (
+            &["build", "api", "--logs", "--json"],
+            "Cannot combine --logs with --json.",
+        ),
+        (
+            &["build", "api", "--stop-on-input", "--non-interactive"],
+            "--stop-on-input requires --watch.",
+        ),
+        (
+            &[
+                "cancel",
+                "api",
+                "--all",
+                "--build",
+                "1",
+                "--non-interactive",
+            ],
+            "--all cancels all active builds of a job",
+        ),
+        (
+            &[
+                "cancel",
+                "api",
+                "--all",
+                "--build-url",
+                "",
+                "--non-interactive",
+            ],
+            "--all cancels all active builds of a job",
+        ),
+        (
+            &[
+                "cancel",
+                "api",
+                "--all",
+                "--queue-url",
+                "",
+                "--non-interactive",
+            ],
+            "--all cancels all active builds of a job",
+        ),
+        (
+            &[
+                "cancel",
+                "api",
+                "--job-url",
+                "https://ci.example/job/other/",
+                "--all",
+                "--non-interactive",
+            ],
+            "Provide either --job or --job-url",
+        ),
+        (
+            &["build", "api", "--build-url", "", "--non-interactive"],
+            "--build and --build-url require --rerun or --from-stage.",
+        ),
+        (
+            &["annotate", "api", "--build", "1", "--non-interactive"],
+            "Specify at least one change: --name, --description, --keep, or --no-keep.",
         ),
         (
             &["status", "api", "--limit", "5", "--non-interactive"],
@@ -527,8 +614,12 @@ fn consolidated_command_validations_fail_fast_with_exit_2() {
             command.env(k, v);
         }
         let output = command.args(*args).output().unwrap();
-        let stderr = String::from_utf8(output.stderr).unwrap();
-        assert_eq!(output.status.code(), Some(2), "{args:?}: {stderr}");
-        assert!(stderr.contains(expected), "{args:?}: {stderr}");
+        let combined = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {combined}");
+        assert!(combined.contains(expected), "{args:?}: {combined}");
     }
 }

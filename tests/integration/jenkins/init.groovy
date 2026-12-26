@@ -319,6 +319,26 @@ node {
 ''', true))
 pipelineJob.save()
 
+def declarativeRestartJob = jenkins.createProject(WorkflowJob.class, "cli-declarative-restart")
+declarativeRestartJob.setDefinition(new CpsFlowDefinition('''
+pipeline {
+  agent any
+  stages {
+    stage('Prepare') {
+      steps {
+        echo 'declarative-stage:prepare'
+      }
+    }
+    stage('Deliver') {
+      steps {
+        echo 'declarative-stage:deliver'
+      }
+    }
+  }
+}
+''', true))
+declarativeRestartJob.save()
+
 def pipelineTestResultsJob = jenkins.createProject(WorkflowJob.class, "cli-pipeline-test-results")
 pipelineTestResultsJob.setDefinition(new CpsFlowDefinition('''
 node {

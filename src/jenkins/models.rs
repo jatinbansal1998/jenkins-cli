@@ -425,9 +425,27 @@ api_struct! {
 api_struct! {
     #[derive(PartialEq, Eq)]
     pub struct PipelineInfo {
+        status: String,
         queue_duration_millis: i64,
         @list stages: ApiPipelineNode,
         @skip failure: Option<BuildFailure>,
+    }
+}
+
+api_struct! {
+    pub(crate) struct ApiRestartInfo {
+        restart_enabled: bool,
+        @list restartable_stages: String,
+    }
+}
+
+api_struct! {
+    pub(crate) struct ApiBuildAnnotations {
+        number: i64,
+        url: String,
+        keep_log: bool,
+        display_name: String,
+        @nullable description: String,
     }
 }
 
@@ -654,6 +672,7 @@ pub struct BuildStatus {
     pub disabled: Option<bool>,
     pub failure: Option<BuildFailure>,
     pub change_sets: Option<Vec<BuildChangeSet>>,
+    pub paused_for_input: bool,
 }
 
 impl BuildStatus {
@@ -890,6 +909,21 @@ pub struct PendingInputAction {
 pub struct ReplayScripts {
     pub main_script: String,
     pub loaded_scripts: IndexMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestartInfo {
+    pub restart_enabled: bool,
+    pub restartable_stages: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuildAnnotations {
+    pub build_number: Option<i64>,
+    pub build_url: String,
+    pub keep_log: bool,
+    pub display_name: Option<String>,
+    pub description: Option<String>,
 }
 
 #[cfg(test)]

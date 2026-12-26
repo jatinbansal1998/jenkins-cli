@@ -22,6 +22,8 @@ pub const EXIT_UNSTABLE: u8 = 7;
 pub const EXIT_ABORTED: u8 = 8;
 /// The watched build finished NOT_BUILT.
 pub const EXIT_NOT_BUILT: u8 = 9;
+/// The watched build paused for a pending Pipeline input (with `--stop-on-input`).
+pub const EXIT_PENDING_INPUT: u8 = 10;
 pub const EXIT_TIMEOUT: u8 = 124;
 pub const EXIT_INTERRUPTED: u8 = 130;
 
@@ -68,14 +70,15 @@ error_codes! {
         NoCompletedBuild, NoActiveBuild, QueueItemNotFound, PipelineStageNotFound,
         FailedStageUnavailable, InputNotPending, InputActionNotFound, InputActionStale,
         TestReportNotFound, ArtifactNotFound, ProfileNotFound, ReplayUnavailable,
-        ReplayScriptNotFound, LintUnavailable,
+        ReplayScriptNotFound, RestartUnavailable, RestartStageNotFound, LintUnavailable,
     ],
     EXIT_PROTECTED_PROFILE => [ProfileProtected],
     EXIT_JENKINS => [
         JenkinsUnreachable, JenkinsTimeout, JenkinsHttpError, JenkinsInvalidResponse,
         PipelineInputInvalidResponse, PipelineInputUnsupported, PipelineStageLogUnavailable,
         InputActionUrlInvalid, InputSubmissionRejected, InputOutcomeUnknown,
-        ReplayRejected, ReplayOutcomeUnknown, InputParametersUnknown,
+        ReplayRejected, ReplayOutcomeUnknown, RestartRejected, RestartOutcomeUnknown,
+        InputParametersUnknown,
         TestReportTransportError, TestReportMalformed, TestReportUnavailable,
         ChangesMalformed, TimestampMetadataUnavailable,
     ],
@@ -241,6 +244,11 @@ mod tests {
         assert_eq!(exit_code_for_build_result("ABORTED"), 8);
         assert_eq!(exit_code_for_build_result("NOT_BUILT"), 9);
         assert_eq!(exit_code_for_build_result("FAILURE"), 1);
+        assert_eq!(EXIT_PENDING_INPUT, 10);
+        assert_eq!(ErrorCode::RestartUnavailable.exit_code(), EXIT_NOT_FOUND);
+        assert_eq!(ErrorCode::RestartStageNotFound.exit_code(), EXIT_NOT_FOUND);
+        assert_eq!(ErrorCode::RestartRejected.exit_code(), EXIT_JENKINS);
+        assert_eq!(ErrorCode::RestartOutcomeUnknown.exit_code(), EXIT_JENKINS);
     }
 
     #[test]
