@@ -3,7 +3,7 @@
 
 use serde::Serialize;
 
-use super::{build_selector, open_session, read_path_or_stdin};
+use super::{build_selector, open_session_with_target, read_path_or_stdin};
 use crate::cli::args::GlobalArgs;
 use crate::cli::commands::AnnotateArgs;
 use crate::config::resolve::assert_protected_mutation_allowed;
@@ -12,7 +12,7 @@ use crate::error::{CliError, ErrorCode};
 use crate::jenkins::models::BuildAnnotations;
 use crate::output::{emit_json_success, print_line, print_ok};
 use crate::session::{OutputMode, Session};
-use crate::targets::{ResolvedTarget, resolve_build_selector};
+use crate::targets::{ResolvedTarget, UrlFlag, resolve_build_selector};
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -28,7 +28,15 @@ struct AnnotateReceipt {
 }
 
 pub async fn run(ctx: &Context, global: &GlobalArgs, args: &AnnotateArgs) -> Result<(), CliError> {
-    let session = open_session(ctx, global, "annotate")?;
+    let session = open_session_with_target(
+        ctx,
+        global,
+        "annotate",
+        &[
+            (UrlFlag::BuildUrl, args.build_url.build_url.as_deref()),
+            (UrlFlag::JobUrl, args.job.job_url.as_deref()),
+        ],
+    )?;
     if args.name.is_none() && args.description.is_none() && args.keep.is_none() {
         return Err(CliError::usage(
             "Specify at least one change: --name, --description, --keep, or --no-keep.",

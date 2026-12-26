@@ -125,6 +125,7 @@ mod tests {
             jenkins_url: "https://jenkins.example.com".to_string(),
             jenkins_user: "alice".to_string(),
             jenkins_api_token: crate::secret::Secret::from("plain"),
+            anonymous: false,
             profile_name: profile_name.map(str::to_string),
             branch_param_default: "BRANCH".to_string(),
             use_crumb: true,

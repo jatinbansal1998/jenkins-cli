@@ -5,6 +5,7 @@
  */
 import { describe, expect, test } from "bun:test";
 import { invokeCli, jenkinsUrl, withCliHome } from "./jenkins/harness";
+import { finishedResult, startedBuild } from "./jenkins-rest";
 
 const adminAuthorization = `Basic ${Buffer.from(
   `${process.env.JENKINS_INTEGRATION_USER}:${process.env.JENKINS_INTEGRATION_TOKEN}`,
@@ -18,6 +19,51 @@ async function post(path: string): Promise<Response> {
   });
   await response.body?.cancel();
   return response;
+}
+
+async function runJenkinsScript(script: string): Promise<string> {
+  const response = await fetch(`${jenkinsUrl}/scriptText`, {
+    method: "POST",
+    headers: {
+      Authorization: adminAuthorization,
+      "Content-Type": "application/x-www-form-urlencoded",
+    },
+    body: new URLSearchParams({ script }).toString(),
+  });
+  const text = await response.text();
+  expect(response.status, text).toBe(200);
+  return text;
+}
+
+const ANON_ENV = {
+  JENKINS_URL: undefined,
+  JENKINS_USER: undefined,
+  JENKINS_API_TOKEN: undefined,
+  JENKINS_BRANCH_PARAM: undefined,
+};
+
+function setAnonymousReadScript(allow: boolean): string {
+  return `
+      import hudson.model.Item
+      import hudson.model.View
+      import hudson.security.ProjectMatrixAuthorizationStrategy
+      import jenkins.model.Jenkins
+      def jenkins = Jenkins.get()
+      def strategy = new ProjectMatrixAuthorizationStrategy()
+      strategy.add(Jenkins.ADMINISTER, "integration-test")
+      strategy.add(Jenkins.READ, "integration-reader")
+      strategy.add(Item.DISCOVER, "integration-reader")
+      strategy.add(Item.READ, "integration-reader")
+      strategy.add(View.READ, "integration-reader")
+      if (${allow}) {
+        strategy.add(Jenkins.READ, "anonymous")
+        strategy.add(Item.DISCOVER, "anonymous")
+        strategy.add(Item.READ, "anonymous")
+        strategy.add(View.READ, "anonymous")
+      }
+      jenkins.setAuthorizationStrategy(strategy)
+      jenkins.save()
+    `;
 }
 
 async function get(path: string): Promise<Response> {
@@ -112,4 +158,109 @@ describe.skipIf(!jenkinsUrl)("past fixes on real Jenkins", () => {
       }
     });
   }, 60_000);
+
+  test("anonymous reads work on public controllers and fail clearly when auth is required", async () => {
+    const smokeJobUrl = `${jenkinsUrl}/job/cli-smoke/`;
+    const smokeBuildUrl = await startedBuild(
+      "cli-smoke",
+      "buildWithParameters",
+    );
+    expect(await finishedResult(smokeBuildUrl)).toBe("SUCCESS");
+
+    const testBuildUrl = await startedBuild("cli-test-results");
+    expect(await finishedResult(testBuildUrl)).toBe("UNSTABLE");
+
+    await withCliHome(async (home) => {
+      // 1) Controller requires auth: anonymous read fails with exit 3 + login hints.
+      for (const args of [
+        ["wait", "--build-url", smokeBuildUrl, "--json"],
+        ["status", "--url", jenkinsUrl!, "--job", "cli-smoke", "--json"],
+        ["list", "--url", jenkinsUrl!, "--json"],
+      ]) {
+        const denied = await invokeCli(home, args, ANON_ENV);
+        expect(denied.exitCode, denied.output).toBe(3);
+        const doc = JSON.parse(denied.stdout) as {
+          error: { code: string; hints: string[] };
+        };
+        expect(doc.error.code, denied.output).toBe("JENKINS_AUTH_ERROR");
+        expect(doc.error.hints.join(" "), denied.output).toContain(
+          "jenkins-cli auth login",
+        );
+      }
+
+      // 2) Mutating commands refuse anonymous access before contacting Jenkins.
+      for (const args of [
+        ["build", "--job-url", smokeJobUrl, "--without-params", "--json"],
+        ["cancel", "--build-url", smokeBuildUrl, "--json"],
+        ["annotate", "--build-url", smokeBuildUrl, "--keep", "--json"],
+      ]) {
+        const refused = await invokeCli(home, args, ANON_ENV);
+        expect(refused.exitCode, refused.output).toBe(3);
+        const doc = JSON.parse(refused.stdout) as {
+          error: { code: string; message: string };
+        };
+        expect(doc.error.code, refused.output).toBe("CREDENTIALS_MISSING");
+        expect(doc.error.message, refused.output).toBe(
+          "Authentication is required for this command.",
+        );
+      }
+
+      // 3) Public controller (anonymous read enabled): every read command works without login.
+      await runJenkinsScript(setAnonymousReadScript(true));
+      try {
+        const listed = await invokeCli(
+          home,
+          ["list", "--url", jenkinsUrl!, "--refresh", "--json"],
+          ANON_ENV,
+        );
+        expect(listed.exitCode, listed.output).toBe(0);
+        expect(
+          (JSON.parse(listed.stdout) as { data: Array<{ name: string }> }).data
+            .length,
+        ).toBeGreaterThan(0);
+
+        for (const args of [
+          ["status", "--build-url", smokeBuildUrl, "--json"],
+          ["status", "--job-url", smokeJobUrl, "--changes", "--json"],
+          ["wait", "--build-url", smokeBuildUrl, "--json"],
+          ["logs", "--build-url", smokeBuildUrl, "--no-follow"],
+          ["history", "--job-url", smokeJobUrl, "--limit", "2", "--json"],
+          ["tests", "--build-url", testBuildUrl, "--json"],
+          ["artifacts", "--build-url", smokeBuildUrl, "--json"],
+          ["job", "params", "--job-url", smokeJobUrl, "--json"],
+          ["queue", "--url", jenkinsUrl!, "--json"],
+          ["nodes", "--url", jenkinsUrl!, "--json"],
+          ["open", "--build-url", smokeBuildUrl, "--json"],
+        ]) {
+          const ok = await invokeCli(home, args, ANON_ENV);
+          expect(ok.exitCode, `${args.join(" ")}\n${ok.output}`).toBe(0);
+        }
+
+        const jenkinsfilePath = `${home}/Jenkinsfile`;
+        await Bun.write(
+          jenkinsfilePath,
+          "pipeline { agent any; stages { stage('Build') { steps { echo 'ok' } } } }\n",
+        );
+        const lint = await invokeCli(
+          home,
+          ["lint", jenkinsfilePath, "--url", jenkinsUrl!, "--json"],
+          ANON_ENV,
+        );
+        expect(lint.exitCode, lint.output).toBe(0);
+        expect(
+          (JSON.parse(lint.stdout) as { data: { valid: boolean } }).data.valid,
+        ).toBe(true);
+      } finally {
+        await runJenkinsScript(setAnonymousReadScript(false));
+      }
+
+      // 4) Auth restored: anonymous reads fail again.
+      const restored = await invokeCli(
+        home,
+        ["status", "--build-url", smokeBuildUrl, "--json"],
+        ANON_ENV,
+      );
+      expect(restored.exitCode, restored.output).toBe(3);
+    });
+  }, 120_000);
 });

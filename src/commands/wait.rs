@@ -8,7 +8,7 @@ use serde::Serialize;
 
 use super::auth::shell_escape;
 use super::input::{JsonInputAction, json_input_action};
-use super::{build_selector, command_args, open_session};
+use super::{build_selector, command_args, open_session_with_target};
 use crate::cli::args::GlobalArgs;
 use crate::cli::commands::WaitArgs;
 use crate::context::Context;
@@ -25,7 +25,7 @@ use crate::jenkins::normalize::sanitize_input_text;
 use crate::jobs::state::{known_stage_total, record_known_stage_total};
 use crate::output::{emit_json_success, print_error, print_hint, print_ok};
 use crate::session::{OutputMode, Session};
-use crate::targets::{ResolvedTarget, SelectorArgs, resolve_build_selector};
+use crate::targets::{ResolvedTarget, SelectorArgs, UrlFlag, resolve_build_selector};
 use crate::util::parse_duration_ms;
 use crate::watch::follow::{BuildFollower, FollowEvent, FollowTarget};
 use crate::watch::output::{
@@ -102,7 +102,16 @@ struct WaitJson {
 
 pub async fn run(ctx: &Context, global: &GlobalArgs, args: &WaitArgs) -> Result<u8, CliError> {
     let started_at = Instant::now();
-    let session = open_session(ctx, global, "wait")?;
+    let session = open_session_with_target(
+        ctx,
+        global,
+        "wait",
+        &[
+            (UrlFlag::BuildUrl, args.build_url.build_url.as_deref()),
+            (UrlFlag::JobUrl, args.job.job_url.as_deref()),
+            (UrlFlag::QueueUrl, args.queue_url.queue_url.as_deref()),
+        ],
+    )?;
     let result = run_wait(
         ctx,
         &session,

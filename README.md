@@ -192,9 +192,14 @@ when available. If the secure store is unavailable, login warns and stores the
 token in plaintext in `jenkins-cli-config.json` in the config directory.
 `auth login --no-keychain` explicitly selects plaintext storage.
 
-Credentials come from a complete `--url --user --token` set, then an explicit
-`--profile`, then the default profile. With no configured profiles, the CLI uses
-`JENKINS_URL`, `JENKINS_USER`, and `JENKINS_API_TOKEN`.
+Credentials come from a complete `--url --user --token` set, `--url` alone
+(anonymous read-only access), then an explicit `--profile`, then the default
+profile. With no configured profiles, the CLI uses `JENKINS_URL`,
+`JENKINS_USER`, and `JENKINS_API_TOKEN` (`JENKINS_URL` alone, or a direct
+`--build-url`, `--job-url`, or `--queue-url` with no configured controller,
+also runs read-only commands anonymously). Writes (`build`, `cancel`,
+`annotate`, `job create`, `job config --apply`, `replay` with a script,
+`input approve/abort`) always require authentication.
 
 To block writes through a profile unless `--confirm-protected` is supplied:
 

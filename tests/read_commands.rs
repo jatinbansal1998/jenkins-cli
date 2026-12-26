@@ -419,3 +419,451 @@ async fn a_build_watch_whose_queue_item_is_gone_ignores_a_build_running_before_t
     assert!(stdout.contains("#6 SUCCESS"), "{stdout}");
     assert!(!stdout.contains("#5"), "{stdout}");
 }
+
+/// The binary with no credentials and a clean config/cache directory.
+fn anon_cli(home: &TempDir) -> Command {
+    let config = home.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    let now = chrono::Utc::now().to_rfc3339();
+    std::fs::write(
+        config.join("update-state.json"),
+        format!(r#"{{"lastCheckedAt":"{now}","minAllowedFetchedAt":"{now}"}}"#),
+    )
+    .unwrap();
+    let mut command = Command::cargo_bin("jenkins-cli").unwrap();
+    command
+        .env_clear()
+        .env("HOME", home.path())
+        .env("USERPROFILE", home.path())
+        .env("NO_COLOR", "1")
+        .env("JENKINS_CLI_KEYRING_BACKEND", "null")
+        .env("JENKINS_CLI_CONFIG_DIR", config)
+        .env("XDG_CACHE_HOME", home.path().join("cache"));
+    if let Some(root) = std::env::var_os("SystemRoot") {
+        command.env("SystemRoot", root);
+    }
+    command
+}
+
+#[tokio::test]
+async fn anonymous_read_commands_work_without_credentials_or_authorization_header() {
+    let server = MockServer::start().await;
+    let uri = server.uri();
+
+    let status_recording = recorded("build-status");
+    let mut build_status: serde_json::Value =
+        serde_json::from_str(status_recording["response"]["body"].as_str().unwrap()).unwrap();
+    build_status["number"] = 42.into();
+    build_status["building"] = false.into();
+    build_status["result"] = "SUCCESS".into();
+    build_status["url"] = format!("{uri}/job/app/42/").into();
+
+    Mock::given(method("GET"))
+        .and(path("/api/json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "jobs": [
+                {
+                    "_class": "hudson.model.FreeStyleProject",
+                    "name": "app",
+                    "fullName": "app",
+                    "url": format!("{uri}/job/app/"),
+                    "disabled": false,
+                    "lastBuild": {
+                        "number": 42,
+                        "url": format!("{uri}/job/app/42/"),
+                        "result": "SUCCESS",
+                        "building": false
+                    }
+                }
+            ]
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/job/app/42/api/json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(build_status.clone()))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/jenkins/job/app/42/api/json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json({
+            let mut prefixed = build_status.clone();
+            prefixed["url"] = format!("{uri}/jenkins/job/app/42/").into();
+            prefixed
+        }))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/job/app/42/wfapi/describe"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/jenkins/job/app/42/wfapi/describe"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/job/app/42/logText/progressiveText"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("x-text-size", "12")
+                .set_body_string("hello world\n"),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/job/app/42/testReport/api/json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "passCount": 3,
+            "failCount": 0,
+            "skipCount": 0,
+            "duration": 1.25,
+            "suites": []
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/job/app/api/json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "name": "app",
+            "fullName": "app",
+            "url": format!("{uri}/job/app/"),
+            "property": [],
+            "builds": [build_status],
+            "lastBuild": {
+                "number": 42,
+                "url": format!("{uri}/job/app/42/"),
+                "result": "SUCCESS",
+                "building": false
+            }
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/queue/api/json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "items": []
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/computer/api/json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "totalExecutors": 2,
+            "busyExecutors": 0,
+            "computer": [
+                {
+                    "displayName": "Built-In Node",
+                    "offline": false,
+                    "temporarilyOffline": false,
+                    "numExecutors": 2,
+                    "executors": [{}, {}],
+                    "assignedLabels": []
+                }
+            ]
+        })))
+        .mount(&server)
+        .await;
+
+    let home = TempDir::new().unwrap();
+    let build_url = format!("{uri}/job/app/42/");
+    let prefixed_build_url = format!("{uri}/jenkins/job/app/42/");
+    let job_url = format!("{uri}/job/app/");
+
+    let cases: &[Vec<&str>] = &[
+        vec!["list", "--url", &uri, "--json"],
+        vec!["queue", "--url", &uri, "--json"],
+        vec!["nodes", "--url", &uri, "--json"],
+        vec!["status", "--build-url", &build_url, "--json"],
+        vec!["status", "--build-url", &prefixed_build_url, "--json"],
+        vec!["wait", "--build-url", &build_url, "--json"],
+        vec!["logs", "--build-url", &build_url, "--no-follow"],
+        vec!["history", "--job-url", &job_url, "--limit", "1", "--json"],
+        vec!["tests", "--build-url", &build_url, "--json"],
+        vec!["job", "params", "--job-url", &job_url, "--json"],
+        vec!["open", "--build-url", &build_url, "--json"],
+    ];
+
+    for args in cases {
+        let output = anon_cli(&home)
+            .args(args)
+            .timeout(Duration::from_secs(15))
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success(),
+            "args={args:?} exit={:?}\nstdout={stdout}\nstderr={stderr}",
+            output.status.code()
+        );
+    }
+
+    // Verify no Authorization header was ever sent.
+    let received = server.received_requests().await.unwrap();
+    assert!(!received.is_empty());
+    for req in received {
+        assert!(
+            req.headers.get("authorization").is_none(),
+            "unexpected Authorization header on {} {}",
+            req.method,
+            req.url
+        );
+    }
+}
+
+#[tokio::test]
+async fn anonymous_reads_report_clear_auth_errors_on_403_redirect_and_commence_login() {
+    let home = TempDir::new().unwrap();
+    let commence_login_html = "<html><head><meta http-equiv='refresh' content='1;url=/securityRealm/commenceLogin?from=%2Fjob%2Fgradle-check%2F82497%2Fapi%2Fjson'/></head><body>Authentication required</body></html>";
+
+    // 1) HTTP 403 HTML login page (like build.ci.opensearch.org).
+    {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/job/gradle-check/82497/api/json"))
+            .respond_with(
+                ResponseTemplate::new(403)
+                    .insert_header("content-type", "text/html;charset=utf-8")
+                    .set_body_string(commence_login_html),
+            )
+            .mount(&server)
+            .await;
+        let build_url = format!("{}/job/gradle-check/82497/", server.uri());
+        let output = anon_cli(&home)
+            .args(["wait", "--build-url", &build_url, "--json"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(3));
+        let doc: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(doc["error"]["code"], "JENKINS_AUTH_ERROR", "{doc}");
+        assert!(
+            doc["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("Authentication required"),
+            "{doc}"
+        );
+        let hints = doc["error"]["hints"].to_string();
+        assert!(hints.contains("jenkins-cli auth login"), "{doc}");
+        assert!(hints.contains("requires authentication"), "{doc}");
+    }
+
+    // 2) HTTP 302 redirect to /securityRealm/commenceLogin.
+    {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/job/gradle-check/api/json"))
+            .respond_with(ResponseTemplate::new(302).insert_header(
+                "location",
+                "/securityRealm/commenceLogin?from=%2Fjob%2Fgradle-check%2Fapi%2Fjson",
+            ))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/securityRealm/commenceLogin"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/html")
+                    .set_body_string("<html>Login</html>"),
+            )
+            .mount(&server)
+            .await;
+        let job_url = format!("{}/job/gradle-check/", server.uri());
+        let output = anon_cli(&home)
+            .args(["status", "--job-url", &job_url, "--json"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(3));
+        let doc: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(doc["error"]["code"], "JENKINS_LOGIN_REDIRECT", "{doc}");
+        assert!(
+            doc["error"]["hints"]
+                .to_string()
+                .contains("jenkins-cli auth login"),
+            "{doc}"
+        );
+    }
+
+    // 3) HTTP 200 HTML /securityRealm/commenceLogin bounce from a proxy.
+    {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/job/gradle-check/82497/api/json"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/html;charset=utf-8")
+                    .set_body_string(commence_login_html),
+            )
+            .mount(&server)
+            .await;
+        let build_url = format!("{}/job/gradle-check/82497/", server.uri());
+        let output = anon_cli(&home)
+            .args(["status", "--build-url", &build_url, "--json"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(3));
+        let doc: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(doc["error"]["code"], "JENKINS_LOGIN_REDIRECT", "{doc}");
+    }
+}
+
+#[tokio::test]
+async fn mutating_commands_refuse_anonymous_sessions_before_contacting_jenkins() {
+    let server = MockServer::start().await;
+    let uri = server.uri();
+    let job_url = format!("{uri}/job/api/");
+    let build_url = format!("{uri}/job/api/42/");
+    let home = TempDir::new().unwrap();
+
+    let cases: &[Vec<&str>] = &[
+        vec!["build", "api", "--url", &uri, "--without-params", "--json"],
+        vec!["build", "--job-url", &job_url, "--without-params", "--json"],
+        vec!["build", "--rerun", "--build-url", &build_url, "--json"],
+        vec![
+            "build",
+            "--from-stage",
+            "Deploy",
+            "--build-url",
+            &build_url,
+            "--json",
+        ],
+        vec!["cancel", "--build-url", &build_url, "--json"],
+        vec!["annotate", "--build-url", &build_url, "--keep", "--json"],
+        vec![
+            "job",
+            "create",
+            "new-job",
+            "--url",
+            &uri,
+            "--copy-from",
+            "api",
+            "--json",
+        ],
+        vec![
+            "job",
+            "config",
+            "--job-url",
+            &job_url,
+            "--apply",
+            "-",
+            "--json",
+        ],
+        vec![
+            "replay",
+            "--build-url",
+            &build_url,
+            "--script",
+            "-",
+            "--json",
+        ],
+        vec![
+            "input",
+            "approve",
+            "--build-url",
+            &build_url,
+            "--yes",
+            "--json",
+        ],
+        vec![
+            "input",
+            "abort",
+            "--build-url",
+            &build_url,
+            "--yes",
+            "--json",
+        ],
+    ];
+
+    for args in cases {
+        let output = anon_cli(&home)
+            .args(args)
+            .write_stdin("<project/>")
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(3),
+            "args={args:?} stdout={} stderr={}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let doc: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            doc["error"]["code"], "CREDENTIALS_MISSING",
+            "{args:?}: {doc}"
+        );
+        assert_eq!(
+            doc["error"]["message"], "Authentication is required for this command.",
+            "{args:?}: {doc}"
+        );
+    }
+
+    assert!(
+        server.received_requests().await.unwrap().is_empty(),
+        "mutating commands must not contact Jenkins in anonymous mode"
+    );
+}
+
+#[tokio::test]
+async fn anonymous_url_overrides_saved_profile_without_leaking_credentials() {
+    let server = MockServer::start().await;
+    let uri = server.uri();
+    Mock::given(method("GET"))
+        .and(path("/job/app/42/api/json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "number": 42,
+            "building": false,
+            "result": "SUCCESS",
+            "url": format!("{uri}/job/app/42/")
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/job/app/42/wfapi/describe"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&server)
+        .await;
+
+    let home = TempDir::new().unwrap();
+    let config_dir = home.path().join("config");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    std::fs::write(
+        config_dir.join("jenkins-cli-config.json"),
+        r#"{"version":2,"defaultProfile":"work","profiles":{"work":{"jenkinsUrl":"https://work.internal.example","jenkinsUser":"alice","jenkinsApiToken":"super-secret-token"}}}"#,
+    )
+    .unwrap();
+
+    let build_url = format!("{uri}/job/app/42/");
+    // Without --url, the active profile stays in force and refuses cross-controller URLs.
+    let blocked = anon_cli(&home)
+        .args(["status", "--build-url", &build_url, "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(blocked.status.code(), Some(2));
+    let doc: serde_json::Value = serde_json::from_slice(&blocked.stdout).unwrap();
+    assert_eq!(doc["error"]["code"], "CROSS_CONTROLLER_URL", "{doc}");
+    assert!(
+        doc["error"]["hints"]
+            .to_string()
+            .contains(&format!("--url {uri}")),
+        "{doc}"
+    );
+
+    // Passing --url overrides the profile anonymously and sends no Authorization header.
+    let allowed = anon_cli(&home)
+        .args(["status", "--url", &uri, "--build-url", &build_url, "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        allowed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&allowed.stderr)
+    );
+    let received = server.received_requests().await.unwrap();
+    assert!(!received.is_empty());
+    for req in received {
+        assert!(req.headers.get("authorization").is_none());
+    }
+}

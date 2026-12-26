@@ -1,6 +1,6 @@
 //! `params`: a job's parameter definitions.
 
-use super::{check_job_exclusivity, job_query, open_session};
+use super::{check_job_exclusivity, job_query, open_session_with_target};
 use crate::cli::args::GlobalArgs;
 use crate::cli::commands::ParamsArgs;
 use crate::context::Context;
@@ -9,10 +9,15 @@ use crate::format::{format_table, table_header};
 use crate::jenkins::models::JobParameterDefinition;
 use crate::output::{emit_json_success, print_line, print_ok};
 use crate::session::{OutputMode, Session};
-use crate::targets::resolve_job_target;
+use crate::targets::{UrlFlag, resolve_job_target};
 
 pub async fn run(ctx: &Context, global: &GlobalArgs, args: &ParamsArgs) -> Result<(), CliError> {
-    let session = open_session(ctx, global, "job params")?;
+    let session = open_session_with_target(
+        ctx,
+        global,
+        "job params",
+        &[(UrlFlag::JobUrl, args.job.job_url.as_deref())],
+    )?;
     run_with(&session, args).await
 }
 

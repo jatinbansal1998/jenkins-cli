@@ -2,7 +2,7 @@
 
 use serde::Serialize;
 
-use super::{check_job_exclusivity, job_query, open_session, read_path_or_stdin};
+use super::{check_job_exclusivity, job_query, open_session_with_target, read_path_or_stdin};
 use crate::cli::args::GlobalArgs;
 use crate::cli::commands::ConfigArgs;
 use crate::config::resolve::assert_protected_mutation_allowed;
@@ -10,7 +10,7 @@ use crate::context::Context;
 use crate::error::CliError;
 use crate::output::{emit_json_success, print_ok, write_stdout};
 use crate::session::OutputMode;
-use crate::targets::resolve_job_target_explicit;
+use crate::targets::{UrlFlag, resolve_job_target_explicit};
 
 #[derive(Debug, Serialize)]
 struct Applied {
@@ -29,7 +29,12 @@ pub async fn run(
             vec!["Remove the extra --apply and try again.".to_string()],
         ));
     }
-    let session = open_session(ctx, global, "job config")?;
+    let session = open_session_with_target(
+        ctx,
+        global,
+        "job config",
+        &[(UrlFlag::JobUrl, args.job.job_url.as_deref())],
+    )?;
     let job = job_query(&args.job)?;
     check_job_exclusivity(job.as_deref(), args.job.job_url.as_deref())?;
     let non_interactive = !session.interactive();

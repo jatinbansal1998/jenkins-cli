@@ -17,6 +17,7 @@ use crate::jenkins::client::JenkinsClient;
 use crate::jenkins::http::{Http, HttpOptions};
 use crate::jobs::JobCacheEnv;
 use crate::output;
+use crate::targets::UrlFlag;
 
 pub struct Session {
     pub env: EnvConfig,
@@ -74,6 +75,19 @@ impl Session {
         command: &str,
         jsonl: bool,
     ) -> Result<Session, CliError> {
+        Self::open_with_target(ctx, global, command, jsonl, None)
+    }
+
+    /// Like [`Session::open`], also accepting a direct `--build-url`,
+    /// `--job-url`, or `--queue-url` so read-only commands can infer the
+    /// controller base URL anonymously when no controller is configured.
+    pub fn open_with_target(
+        ctx: &Context,
+        global: &GlobalArgs,
+        command: &str,
+        jsonl: bool,
+        target_url: Option<(UrlFlag, String)>,
+    ) -> Result<Session, CliError> {
         let mode = OutputMode::decide(
             ModeFlags {
                 non_interactive: global.non_interactive,
@@ -87,7 +101,7 @@ impl Session {
         let interactive = mode == OutputMode::Interactive;
         let loaded = ctx.take_or_read_config()?;
         let config = loaded.as_ref().map(|loaded| loaded.config.clone());
-        let env = load_context_env(ctx, global, command, loaded)?;
+        let env = load_context_env(ctx, global, command, loaded, target_url)?;
         if interactive {
             print_intro(global.banner, Some(&prompt_target(&env)));
         }
@@ -121,6 +135,7 @@ pub fn load_context_env(
     global: &GlobalArgs,
     command: &str,
     loaded: Option<crate::config::file::LoadedConfig>,
+    target_url: Option<(UrlFlag, String)>,
 ) -> Result<EnvConfig, CliError> {
     let mut env = load_env(
         loaded,
@@ -129,6 +144,7 @@ pub fn load_context_env(
             url: global.url.clone(),
             user: global.user.clone(),
             api_token: global.token.clone(),
+            target_url,
             confirm_protected: global.confirm_protected(),
             timeout: (command != "wait")
                 .then(|| global.timeout.clone())
@@ -156,6 +172,7 @@ pub fn build_client(
         base_url: env.jenkins_url.clone(),
         user: env.jenkins_user.clone(),
         token: Box::new(move || resolve_api_token(&token_env, &keychain)),
+        anonymous: env.anonymous,
         timeout_ms: env.timeout_ms,
         transport_retries: env.transport_retries,
         use_crumb: env.use_crumb,
@@ -208,7 +225,7 @@ fn format_intro(banner: bool, target: Option<&str>) -> String {
     }
 }
 
-/// `host: <host> | profile: <name>`.
+/// `host: <host> | profile: <name>` (or `host: <host> | anonymous`).
 pub fn prompt_target(env: &EnvConfig) -> String {
     let trimmed = env.jenkins_url.trim();
     let host = url::Url::parse(trimmed)
@@ -221,6 +238,9 @@ pub fn prompt_target(env: &EnvConfig) -> String {
             )
         })
         .unwrap_or_else(|| trimmed.to_string());
+    if env.anonymous {
+        return format!("host: {host} | anonymous");
+    }
     let profile = env
         .profile_name
         .as_deref()

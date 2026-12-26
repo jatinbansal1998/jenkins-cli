@@ -4,7 +4,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::Serialize;
 
-use super::{build_selector, open_session, resolve_completed_build};
+use super::{build_selector, open_session_with_target, resolve_completed_build};
 use crate::cli::args::GlobalArgs;
 use crate::cli::commands::ArtifactsArgs;
 use crate::context::Context;
@@ -14,7 +14,7 @@ use crate::jenkins::models::ArtifactEntry;
 use crate::output::{emit_json_success, print_hint, print_line, print_ok};
 use crate::prompts::{self, PromptOption, Text, operation_cancelled};
 use crate::session::{OutputMode, Session};
-use crate::targets::resolve_build_selector;
+use crate::targets::{UrlFlag, resolve_build_selector};
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -55,7 +55,15 @@ struct JsonArtifactDownload {
 }
 
 pub async fn run(ctx: &Context, global: &GlobalArgs, args: &ArtifactsArgs) -> Result<(), CliError> {
-    let session = open_session(ctx, global, "artifacts")?;
+    let session = open_session_with_target(
+        ctx,
+        global,
+        "artifacts",
+        &[
+            (UrlFlag::BuildUrl, args.build_url.build_url.as_deref()),
+            (UrlFlag::JobUrl, args.job.job_url.as_deref()),
+        ],
+    )?;
     let requested: Vec<String> = args
         .artifact
         .iter()

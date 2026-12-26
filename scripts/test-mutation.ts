@@ -52,9 +52,9 @@ export const CONTRACT_MUTATIONS: readonly Mutation[] = [
     name: "uses an invalid Jenkins authorization scheme",
     file: "src/jenkins/http.rs",
     original:
-      'Ok(format!(\n            "Basic {}",\n            basic_credentials(&self.user, &self.api_token()?)\n        ))',
+      'Ok(Some(format!(\n            "Basic {}",\n            basic_credentials(&self.user, &self.api_token()?)\n        )))',
     replacement:
-      'Ok(format!(\n            "Bearer {}",\n            basic_credentials(&self.user, &self.api_token()?)\n        ))',
+      'Ok(Some(format!(\n            "Bearer {}",\n            basic_credentials(&self.user, &self.api_token()?)\n        )))',
   },
   {
     name: "drops submitted build parameter values",

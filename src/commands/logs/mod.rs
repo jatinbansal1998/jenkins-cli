@@ -9,7 +9,7 @@ use std::collections::VecDeque;
 use chrono::Utc;
 use indexmap::IndexMap;
 
-use super::build_selector;
+use super::{build_selector, first_target_url};
 use crate::cli::args::GlobalArgs;
 use crate::cli::commands::LogsArgs;
 use crate::context::Context;
@@ -22,7 +22,7 @@ use crate::output::{
 };
 use crate::prompts::{self, PromptOption, Text};
 use crate::session::{OutputMode, Session};
-use crate::targets::{ResolvedTarget, SelectorArgs, resolve_build_selector};
+use crate::targets::{ResolvedTarget, SelectorArgs, UrlFlag, resolve_build_selector};
 use crate::util::parse_duration_ms;
 use crate::watch::JenkinsOutage;
 use crate::watch::follow::{BuildFollower, FollowEvent, FollowTarget};
@@ -97,7 +97,17 @@ struct ResolvedLogTarget {
 }
 
 pub async fn run(ctx: &Context, global: &GlobalArgs, args: &LogsArgs) -> Result<u8, CliError> {
-    let session = Session::open(ctx, global, "logs", args.jsonl)?;
+    let session = Session::open_with_target(
+        ctx,
+        global,
+        "logs",
+        args.jsonl,
+        first_target_url(&[
+            (UrlFlag::BuildUrl, args.build_url.build_url.as_deref()),
+            (UrlFlag::JobUrl, args.job.job_url.as_deref()),
+            (UrlFlag::QueueUrl, args.queue_url.queue_url.as_deref()),
+        ]),
+    )?;
     run_with(ctx, &session, args).await
 }
 

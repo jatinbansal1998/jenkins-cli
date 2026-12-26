@@ -37,6 +37,7 @@ pub const JOB_CACHE_REFRESH_COMMAND: &str = "refresh-job-cache";
 pub struct JobCacheEnv {
     pub jenkins_url: String,
     pub jenkins_user: String,
+    pub anonymous: bool,
     pub use_crumb: bool,
     pub folder_depth: u64,
     pub timeout_ms: Option<u64>,
@@ -48,6 +49,7 @@ impl JobCacheEnv {
         JobCacheEnv {
             jenkins_url: env.jenkins_url.clone(),
             jenkins_user: env.jenkins_user.clone(),
+            anonymous: env.anonymous,
             use_crumb: env.use_crumb,
             folder_depth: env.folder_depth,
             timeout_ms: env.timeout_ms,
@@ -64,6 +66,8 @@ pub struct RefreshPayload {
     pub jenkins_url: String,
     pub jenkins_user: String,
     pub jenkins_api_token: String,
+    #[serde(default)]
+    pub anonymous: bool,
     pub use_crumb: bool,
     pub folder_depth: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -307,7 +311,8 @@ fn schedule_background_refresh(
         let payload = RefreshPayload {
             jenkins_url: env.jenkins_url.clone(),
             jenkins_user: env.jenkins_user.clone(),
-            jenkins_api_token: token,
+            jenkins_api_token: token.unwrap_or_default(),
+            anonymous: env.anonymous,
             use_crumb: env.use_crumb,
             folder_depth: env.folder_depth as f64,
             timeout_ms: env.timeout_ms.map(|v| v as f64),

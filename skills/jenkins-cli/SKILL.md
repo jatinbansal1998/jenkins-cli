@@ -19,7 +19,9 @@ or `brew install jatinbansal1998/tap/jenkins-cli`.
   Follow `error.hints` before trying anything else.
 - Credentials: run `jenkins-cli auth status --json` first. If it fails with
   `CREDENTIALS_MISSING`, ask the user to run `jenkins-cli auth login`. Never
-  put a token on the command line.
+  put a token on the command line. For public/unauthenticated Jenkins
+  controllers, read-only commands work without logging in via `--url <base>`
+  alone or directly via `--build-url`, `--job-url`, or `--queue-url`.
 - Use the exact job name from `list --search <text> --json` or a `--job-url`.
   `JOB_AMBIGUOUS` lists the candidates in `error.details.candidates`.
 - Writes (`build`, `cancel`, `annotate`, `replay`, `input approve`,

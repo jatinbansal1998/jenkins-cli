@@ -36,7 +36,9 @@ use crate::error::{CliError, ErrorCode};
 use crate::flows::{ActionEffect, MenuAction};
 use crate::jenkins::models::{BuildPermalink, TriggerBuildResult};
 use crate::session::Session;
-use crate::targets::{ResolvedTarget, SelectorArgs, parse_build_selection, resolve_job_target};
+use crate::targets::{
+    ResolvedTarget, SelectorArgs, UrlFlag, parse_build_selection, resolve_job_target,
+};
 use crate::watch::started_triggered_build;
 use input::{PendingInputsTarget, run_pending_inputs_menu};
 use trigger::Triggered;
@@ -119,6 +121,26 @@ pub fn open_session(
     command: &str,
 ) -> Result<Session, CliError> {
     Session::open(ctx, global, command, false)
+}
+
+/// First non-empty target URL flag, for inferring a controller base URL when
+/// none is configured.
+pub fn first_target_url(candidates: &[(UrlFlag, Option<&str>)]) -> Option<(UrlFlag, String)> {
+    candidates.iter().find_map(|&(flag, raw)| {
+        let trimmed = raw?.trim();
+        (!trimmed.is_empty()).then(|| (flag, trimmed.to_string()))
+    })
+}
+
+/// The session for a command that accepts direct `--build-url`, `--job-url`,
+/// or `--queue-url` selectors.
+pub fn open_session_with_target(
+    ctx: &Context,
+    global: &GlobalArgs,
+    command: &str,
+    candidates: &[(UrlFlag, Option<&str>)],
+) -> Result<Session, CliError> {
+    Session::open_with_target(ctx, global, command, false, first_target_url(candidates))
 }
 
 /// `[job-name]` and `--job` name the same thing; both must agree.

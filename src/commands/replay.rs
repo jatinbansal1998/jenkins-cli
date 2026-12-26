@@ -6,7 +6,8 @@ use serde::Serialize;
 use super::logs::{DEFAULT_LOG_POLL_MS, follow_build, wait_for_queued_build};
 use super::wait::{WaitOptions, wait_for_build};
 use super::{
-    LOCATE_TIMEOUT_MS, build_target_selector, locate_caused_build, open_session, read_path_or_stdin,
+    LOCATE_TIMEOUT_MS, build_target_selector, locate_caused_build, open_session_with_target,
+    read_path_or_stdin,
 };
 use crate::cli::args::GlobalArgs;
 use crate::cli::commands::ReplayArgs;
@@ -19,7 +20,7 @@ use crate::jenkins::models::{ReplayScripts, TriggerBuildResult};
 use crate::jobs::state::record_recent_job;
 use crate::output::{emit_json_success, print_ok, print_warning, write_stdout};
 use crate::session::{OutputMode, Session};
-use crate::targets::{ResolvedTarget, SelectorArgs, resolve_build_selector};
+use crate::targets::{ResolvedTarget, SelectorArgs, UrlFlag, resolve_build_selector};
 use crate::watch::follow::FollowTarget;
 
 struct ReplayTarget {
@@ -51,7 +52,18 @@ struct ReplayReceipt {
 }
 
 pub async fn run(ctx: &Context, global: &GlobalArgs, args: &ReplayArgs) -> Result<u8, CliError> {
-    let session = open_session(ctx, global, "replay")?;
+    let session = open_session_with_target(
+        ctx,
+        global,
+        "replay",
+        &[
+            (
+                UrlFlag::BuildUrl,
+                args.target.build_url.build_url.as_deref(),
+            ),
+            (UrlFlag::JobUrl, args.target.job.job_url.as_deref()),
+        ],
+    )?;
     let selector = build_target_selector(&args.target)?;
     let json = session.mode == OutputMode::Json;
     validate_options(args, &selector, json)?;

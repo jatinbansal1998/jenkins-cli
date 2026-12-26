@@ -15,7 +15,7 @@ use super::trigger::{print_started, trigger};
 use super::wait::{WaitOptions, WaitResult, WatchStyle, wait_for_build};
 use super::{
     ActiveBuild, check_job_exclusivity, command_args, dispatch_active_build_action, history,
-    job_query, open_session, rerun, restart,
+    job_query, open_session_with_target, rerun, restart,
 };
 use crate::cli::args::GlobalArgs;
 use crate::cli::commands::BuildArgs;
@@ -92,7 +92,15 @@ pub async fn run(
     args: &BuildArgs,
     branch_param_passed: bool,
 ) -> Result<u8, CliError> {
-    let session = open_session(ctx, global, "build")?;
+    let session = open_session_with_target(
+        ctx,
+        global,
+        "build",
+        &[
+            (UrlFlag::BuildUrl, args.build_url.build_url.as_deref()),
+            (UrlFlag::JobUrl, args.job.job_url.as_deref()),
+        ],
+    )?;
     if args.logs && args.watch == Some(true) {
         return Err(either_or("Use either --watch or --logs, not both."));
     }

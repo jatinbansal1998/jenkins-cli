@@ -313,10 +313,12 @@ Command-specific options:
 
   global auth overrides (any command):
     --profile <name>  Use a named profile from config
-    --url <url>       One-off Jenkins base URL override
+    --url <url>       One-off Jenkins base URL override (alone for anonymous reads)
     --user <name>     One-off Jenkins username override
     --token <token>   One-off Jenkins API token override
-    (--url, --user, and --token must be passed together)
+    (pass --url, --user, and --token together for authenticated one-off runs;
+     pass --url alone, or just --build-url/--job-url/--queue-url with no
+     configured controller, for anonymous read-only access)
 
   read-only profiles (any command):
     --confirm-protected  Allow builds, cancels, creates, config changes,

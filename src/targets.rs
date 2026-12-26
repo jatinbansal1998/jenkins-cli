@@ -4,7 +4,9 @@ use crate::error::{CliError, ErrorCode};
 use crate::flows::job_picker::{JobPickerResult, pick_jobs};
 use crate::git::GitContext;
 use crate::jenkins::models::{BuildPermalink, JenkinsJob};
-use crate::jenkins::urls::{normalize_job_url, normalize_optional_job_url};
+use crate::jenkins::urls::{
+    infer_controller_base_url, normalize_job_url, normalize_optional_job_url,
+};
 use crate::jobs::fuzzy::{job_display_name, resolve_job_match};
 use crate::jobs::infer::{AutoSelect, auto_select_non_interactive, rank_for_git};
 use crate::jobs::state::{record_repo_recent_job, repo_recent_jobs};
@@ -24,7 +26,7 @@ pub enum UrlFlag {
 }
 
 impl UrlFlag {
-    fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             UrlFlag::JobUrl => "job-url",
             UrlFlag::BuildUrl => "build-url",
@@ -78,13 +80,19 @@ pub fn normalize_controller_target_url(
                 .strip_prefix(controller_path)
                 .is_some_and(|rest| rest.starts_with('/')));
     if !inside {
+        let mut hints = vec![format!(
+            "Use a URL under {}, or switch profiles.",
+            controller.as_str().trim_end_matches('/')
+        )];
+        if let Some(inferred) = infer_controller_base_url(value) {
+            hints.push(format!(
+                "Or pass --url {inferred} to read a public controller without logging in."
+            ));
+        }
         return Err(CliError::new(
             ErrorCode::CrossControllerUrl,
             format!("--{label} belongs to a different Jenkins controller."),
-            vec![format!(
-                "Use a URL under {}, or switch profiles.",
-                controller.as_str().trim_end_matches('/')
-            )],
+            hints,
         ));
     }
     target.set_path(if target_path.is_empty() {
@@ -659,7 +667,10 @@ mod tests {
         assert_eq!(other.code, ErrorCode::CrossControllerUrl);
         assert_eq!(
             other.hints,
-            ["Use a URL under https://jenkins.example.com/ci, or switch profiles."]
+            [
+                "Use a URL under https://jenkins.example.com/ci, or switch profiles.",
+                "Or pass --url https://jenkins.example.com/cid to read a public controller without logging in.",
+            ]
         );
         let with_query = normalize_controller_target_url(
             "https://jenkins.example.com/ci/job/app/?x=1",
