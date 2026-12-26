@@ -104,12 +104,15 @@ jenkins-cli logs --job api --build 42
 jenkins-cli logs --job api --build lastSuccessful
 jenkins-cli tests --job api --build 42
 jenkins-cli artifacts --job api --build 42 --download --dest ./artifacts
+jenkins-cli wait https://jenkins.example.com/job/api/42/
+jenkins-cli logs https://jenkins.example.com/job/api/42/ --failed
 ```
 
-Use `--job-url` or `--build-url` when you already have a Jenkins URL. Commands
-such as `status` and `logs` use the latest build unless you select one explicitly.
-`--build` also accepts `lastSuccessful`, `lastStable`, `lastFailed`, or
-`lastCompleted`.
+Pass any Jenkins build, job, or queue item URL directly as the positional
+argument—its kind is detected from the URL path (`--job-url`, `--build-url`,
+and `--queue-url` also still work). Commands such as `status` and `logs` use
+the latest build unless you select one explicitly. `--build` also accepts
+`lastSuccessful`, `lastStable`, `lastFailed`, or `lastCompleted`.
 
 | Task            | Commands                                                                                                                           |
 | --------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
@@ -194,16 +197,16 @@ token in plaintext in `jenkins-cli-config.json` in the config directory.
 
 Credentials come from a complete `--url --user --token` set, `--url` alone
 (anonymous read-only access), or an explicit `--profile`. Otherwise, when a
-command passes `--build-url`, `--job-url`, or `--queue-url`, the CLI matches
-the URL against your saved profiles by controller host and path (selecting a
-matching profile automatically, failing if multiple non-default profiles match
-the same controller, or running read-only anonymously if none match — never
-sending another controller's credentials). Without a direct URL flag, the CLI
-uses the default profile, or `JENKINS_URL`, `JENKINS_USER`, and
-`JENKINS_API_TOKEN` when no profiles are configured (`JENKINS_URL` alone also
-runs read-only commands anonymously). Writes (`build`, `cancel`, `annotate`,
-`job create`, `job config --apply`, `replay` with a script, `input
-approve/abort`) always require authentication.
+command passes a positional Jenkins URL or `--build-url`, `--job-url`, or
+`--queue-url`, the CLI matches the URL against your saved profiles by
+controller host and path (selecting a matching profile automatically, failing
+if multiple non-default profiles match the same controller, or running
+read-only anonymously if none match — never sending another controller's
+credentials). Without a direct URL target, the CLI uses the default profile, or
+`JENKINS_URL`, `JENKINS_USER`, and `JENKINS_API_TOKEN` when no profiles are
+configured (`JENKINS_URL` alone also runs read-only commands anonymously). Writes
+(`build`, `cancel`, `annotate`, `job create`, `job config --apply`, `replay`
+with a script, `input approve/abort`) always require authentication.
 
 To block writes through a profile unless `--confirm-protected` is supplied:
 

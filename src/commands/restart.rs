@@ -15,7 +15,7 @@ use crate::jenkins::models::{BuildPermalink, TriggerBuildResult};
 use crate::jobs::state::record_recent_job;
 use crate::output::{emit_json_success, print_ok, print_warning};
 use crate::session::{OutputMode, Session};
-use crate::targets::{ResolvedTarget, SelectorArgs, resolve_build_selector};
+use crate::targets::{ResolvedTarget, SelectorArgs, TargetPolicy, resolve_build_selector};
 
 struct RestartSource {
     job_url: String,
@@ -55,6 +55,7 @@ pub async fn run_build_restart(
         args.build.build.as_deref(),
         args.build_url.build_url.as_deref(),
         None,
+        TargetPolicy::BuildOrJob,
     )?;
     let source = resolve_restart_source(session, &selector, !session.interactive()).await?;
     let info = session.client.get_restart_info(&source.build_url).await?;

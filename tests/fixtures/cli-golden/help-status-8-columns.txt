@@ -23,8 +23,7 @@ als:
         a
         m
         e
-        o
-        r
+        ,
         d
         e
         s
@@ -36,6 +35,34 @@ als:
         i
         o
         n
+        ,
+        o
+        r
+        J
+        e
+        n
+        k
+        i
+        n
+        s
+        j
+        o
+        b
+        /
+        b
+        u
+        i
+        l
+        d
+        /
+        q
+        u
+        e
+        u
+        e
+        U
+        R
+        L
   [strin
       g]
 

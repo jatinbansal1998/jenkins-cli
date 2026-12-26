@@ -6,8 +6,8 @@ use indexmap::IndexMap;
 use super::input::{PendingInputsTarget, run_pending_inputs_menu};
 use super::trigger::{print_started, trigger};
 use super::{
-    ActiveBuild, build, check_job_exclusivity, command_args, dispatch_active_build_action,
-    job_query, logs, open_session_with_target, parse_limit, rerun,
+    ActiveBuild, build, check_job_exclusivity, command_args, dispatch_active_build_action, logs,
+    open_session_for_target, parse_limit, rerun, resolve_command_target,
 };
 use crate::cli::args::GlobalArgs;
 use crate::cli::commands::HistoryArgs;
@@ -29,18 +29,14 @@ use crate::jenkins::normalize::{extract_branch_from_params, to_param_record};
 use crate::output::{JsonMeta, emit_json_success_with, print_line, print_ok};
 use crate::prompts::{self, PromptOption};
 use crate::session::{OutputMode, Session};
-use crate::targets::{JobTarget, UrlFlag, resolve_job_target};
+use crate::targets::{JobTarget, TargetPolicy, resolve_job_target};
 
 pub const HISTORY_PAGE_SIZE: u64 = 5;
 const HISTORY_CHANGE_LIMIT: u64 = 20;
 
 pub async fn run(ctx: &Context, global: &GlobalArgs, args: &HistoryArgs) -> Result<(), CliError> {
-    let session = open_session_with_target(
-        ctx,
-        global,
-        "history",
-        &[(UrlFlag::JobUrl, args.job.job_url.as_deref())],
-    )?;
+    let target = resolve_command_target(&args.job, None, None, TargetPolicy::JobOnly)?;
+    let session = open_session_for_target(ctx, global, "history", &target)?;
     run_with(ctx, &session, args).await?;
     Ok(())
 }
@@ -51,14 +47,14 @@ pub async fn run_with(
     session: &Session,
     args: &HistoryArgs,
 ) -> Result<Option<ActiveBuild>, CliError> {
-    let job = job_query(&args.job)?;
+    let target_args = resolve_command_target(&args.job, None, None, TargetPolicy::JobOnly)?;
     let limit = parse_limit(Some(args.limit))?.map_or(HISTORY_PAGE_SIZE, |l| l as u64);
     let non_interactive = !session.interactive();
-    check_job_exclusivity(job.as_deref(), args.job.job_url.as_deref())?;
+    check_job_exclusivity(target_args.job.as_deref(), target_args.job_url.as_deref())?;
     let target = resolve_job_target(
         session,
-        job.as_deref(),
-        args.job.job_url.as_deref(),
+        target_args.job.as_deref(),
+        target_args.job_url.as_deref(),
         non_interactive,
     )
     .await?;

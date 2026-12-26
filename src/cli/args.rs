@@ -84,7 +84,7 @@ pub struct JsonArg {
 
 #[derive(Args, Debug, Clone, PartialEq, Eq)]
 pub struct JobArgs {
-    /// Job name or description
+    /// Job name, description, or Jenkins job/build/queue URL
     #[arg(value_name = "job-name")]
     pub job_name: Option<String>,
     /// Job name or description

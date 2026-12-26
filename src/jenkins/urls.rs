@@ -1,6 +1,91 @@
 //! Job URL helpers, plus the JS URI component codecs 1.x encoded and decoded
 //! job names with.
 
+/// Kind of Jenkins resource URL recognized from its path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JenkinsUrlKind {
+    Job,
+    Build,
+    Queue,
+}
+
+/// True when `value` (trimmed) starts with `http://` or `https://`
+/// (case-insensitive).
+pub fn looks_like_http_url(value: &str) -> bool {
+    let trimmed = value.trim();
+    trimmed
+        .get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("http://"))
+        || trimmed
+            .get(..8)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"))
+}
+
+/// Classifies a plain HTTP(S) Jenkins resource URL from its path:
+/// - `.../queue/item/<digits>` -> [`JenkinsUrlKind::Queue`]
+/// - `.../job/<name>(/job/<name>)*/<digits>` -> [`JenkinsUrlKind::Build`]
+/// - `.../job/<name>(/job/<name>)*` -> [`JenkinsUrlKind::Job`]
+///
+/// Rejects malformed URLs, non-HTTP(S) schemes, embedded credentials, query
+/// parameters, fragments, empty interior path segments, and non-resource paths.
+pub fn classify_jenkins_url(raw: &str) -> Option<JenkinsUrlKind> {
+    let parsed = url::Url::parse(raw.trim()).ok()?;
+    let has_query = parsed.query().is_some_and(|q| !q.is_empty());
+    let has_fragment = parsed.fragment().is_some_and(|f| !f.is_empty());
+    if !matches!(parsed.scheme(), "http" | "https")
+        || parsed.host_str().is_none()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || has_query
+        || has_fragment
+    {
+        return None;
+    }
+
+    let trimmed_path = parsed.path().trim_matches('/');
+    if trimmed_path.is_empty() {
+        return None;
+    }
+    let segs: Vec<&str> = trimmed_path.split('/').collect();
+    if segs.iter().any(|seg| seg.is_empty()) {
+        return None;
+    }
+
+    // `.../queue/item/<digits>` (prefix must not enter `/job/`).
+    if segs.len() >= 3
+        && segs[segs.len() - 3] == "queue"
+        && segs[segs.len() - 2] == "item"
+        && is_ascii_digits(segs[segs.len() - 1])
+        && !segs[..segs.len() - 3].contains(&"job")
+    {
+        return Some(JenkinsUrlKind::Queue);
+    }
+
+    // `.../job/<name>(/job/<name>)*` or `.../job/<name>(/job/<name>)*/<digits>`
+    let first_job = segs.iter().position(|&seg| seg == "job")?;
+    if segs[..first_job].contains(&"queue") {
+        return None;
+    }
+    let mut cursor = first_job;
+    let mut job_count = 0usize;
+    while cursor + 1 < segs.len() && segs[cursor] == "job" {
+        job_count += 1;
+        cursor += 2;
+    }
+    if job_count == 0 {
+        return None;
+    }
+    match &segs[cursor..] {
+        [] => Some(JenkinsUrlKind::Job),
+        [last] if is_ascii_digits(last) => Some(JenkinsUrlKind::Build),
+        _ => None,
+    }
+}
+
+fn is_ascii_digits(segment: &str) -> bool {
+    !segment.is_empty() && segment.bytes().all(|byte| byte.is_ascii_digit())
+}
+
 pub fn normalize_job_url(value: &str) -> String {
     value.trim().trim_end_matches('/').to_string()
 }
@@ -149,6 +234,96 @@ pub fn decode_uri_component(value: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn jenkins_resource_urls_are_classified_unambiguously() {
+        // Build URLs (root, nested folders, context prefix, view, numeric job name, no trailing slash).
+        for build_url in [
+            "https://jenkins.opensearch.org/job/gradle-check/91389/",
+            "https://jenkins.opensearch.org/job/gradle-check/91389",
+            "https://ci.example.com/job/team/job/api/42/",
+            "https://ci.example.com/jenkins/job/team/job/api/42/",
+            "https://ci.example.com/ci/sub/job/api/42",
+            "https://ci.example.com/jenkins/view/All/job/api/42/",
+            "https://ci.example.com/job/42/1/",
+            "https://ci.example.com/job/team/job/42/99/",
+            "https://ci.example.com/job/job/5/",
+            "https://ci.example.com/job/queue/job/item/42/",
+            "http://localhost:8080/job/folder/job/feature%252Ffoo/12/",
+        ] {
+            assert_eq!(
+                classify_jenkins_url(build_url),
+                Some(JenkinsUrlKind::Build),
+                "{build_url}"
+            );
+        }
+
+        // Job URLs (including jobs literally named with digits or `job`).
+        for job_url in [
+            "https://jenkins.opensearch.org/job/gradle-check/",
+            "https://jenkins.opensearch.org/job/gradle-check",
+            "https://ci.example.com/job/team/job/api/",
+            "https://ci.example.com/jenkins/job/team/job/api",
+            "https://ci.example.com/jenkins/view/All/job/api/",
+            "https://ci.example.com/job/42/",
+            "https://ci.example.com/job/42",
+            "https://ci.example.com/job/team/job/42/",
+            "https://ci.example.com/job/job/",
+            "https://ci.example.com/job/api///",
+        ] {
+            assert_eq!(
+                classify_jenkins_url(job_url),
+                Some(JenkinsUrlKind::Job),
+                "{job_url}"
+            );
+        }
+
+        // Queue URLs (root and context-prefixed).
+        for queue_url in [
+            "https://ci.example.com/queue/item/9/",
+            "https://ci.example.com/queue/item/9",
+            "https://ci.example.com/jenkins/queue/item/42/",
+            "https://ci.example.com/ci/sub/queue/item/123/",
+        ] {
+            assert_eq!(
+                classify_jenkins_url(queue_url),
+                Some(JenkinsUrlKind::Queue),
+                "{queue_url}"
+            );
+        }
+
+        // Non-resource, subpage, or malformed URLs are rejected.
+        for bad in [
+            "https://ci.example.com/",
+            "https://ci.example.com",
+            "https://ci.example.com/view/All/",
+            "https://ci.example.com/job/",
+            "https://ci.example.com/job/api/job/",
+            "https://ci.example.com/job//42/",
+            "https://ci.example.com/job/api/42/console",
+            "https://ci.example.com/job/api/lastBuild/",
+            "https://ci.example.com/queue/item/",
+            "https://ci.example.com/queue/item/abc/",
+            "https://ci.example.com/queue/item/42/api/json",
+            "https://ci.example.com/job/api/queue/item/42/",
+            "https://ci.example.com/queue/job/api/",
+            "https://ci.example.com/job/api/42/?x=1",
+            "https://ci.example.com/job/api/42/#frag",
+            "https://user:pass@ci.example.com/job/api/42/",
+            "ftp://ci.example.com/job/api/42/",
+            "https://",
+            "http://not a url",
+            "api",
+        ] {
+            assert_eq!(classify_jenkins_url(bad), None, "{bad}");
+        }
+
+        assert!(looks_like_http_url("https://ci.example.com/job/api/"));
+        assert!(looks_like_http_url("  HTTP://ci.example.com/job/api/"));
+        assert!(!looks_like_http_url("api"));
+        assert!(!looks_like_http_url("ftp://ci.example.com/job/api/"));
+        assert!(!looks_like_http_url("日本語"));
+    }
 
     #[test]
     fn job_urls_compare_without_case_or_slashes() {

@@ -290,4 +290,106 @@ describe.skipIf(!jenkinsUrl)("past fixes on real Jenkins", () => {
       expect(autoMatched.exitCode, autoMatched.output).toBe(0);
     });
   }, 120_000);
+
+  test("positional build, job, and queue URLs auto-detect kind, match profiles, and reject invalid combinations", async () => {
+    const smokeJobUrl = `${jenkinsUrl}/job/cli-smoke/`;
+    const smokeBuildUrl = await startedBuild(
+      "cli-smoke",
+      "buildWithParameters",
+    );
+    expect(await finishedResult(smokeBuildUrl)).toBe("SUCCESS");
+    const smokeBuildNumber = smokeBuildUrl.match(/\/(\d+)\/?$/)![1]!;
+
+    const testBuildUrl = await startedBuild("cli-test-results");
+    expect(await finishedResult(testBuildUrl)).toBe("UNSTABLE");
+
+    const trigger = await post("/job/cli-always-queued/build");
+    expect(trigger.status).toBe(201);
+    const queueId = trigger.headers.get("location")!.match(/item\/(\d+)/)![1]!;
+    const cancelledQueueUrl = `${jenkinsUrl}/queue/item/${queueId}/`;
+    expect((await post(`/queue/cancelItem?id=${queueId}`)).status).toBe(204);
+
+    await withCliHome(async (home) => {
+      // 1) Public controller (anonymous read enabled): positional build, job, and queue URLs work with zero extra flags.
+      await runJenkinsScript(setAnonymousReadScript(true));
+      try {
+        for (const args of [
+          ["status", smokeBuildUrl, "--json"],
+          ["wait", smokeBuildUrl, "--json"],
+          ["logs", smokeBuildUrl, "--no-follow"],
+          ["tests", testBuildUrl, "--json"],
+          ["artifacts", smokeBuildUrl, "--json"],
+          ["open", smokeBuildUrl, "--json"],
+          ["status", smokeJobUrl, "--json"],
+          ["status", smokeJobUrl, "--build", smokeBuildNumber, "--json"],
+          ["history", smokeJobUrl, "--limit", "2", "--json"],
+          ["job", "params", smokeJobUrl, "--json"],
+        ]) {
+          const ok = await invokeCli(home, args, ANON_ENV);
+          expect(ok.exitCode, `${args.join(" ")}\n${ok.output}`).toBe(0);
+        }
+
+        // Positional queue URL resolves as a queue item (cancelled item exits 4 NO_ACTIVE_BUILD).
+        const queuedLogs = await invokeCli(
+          home,
+          ["logs", cancelledQueueUrl, "--non-interactive"],
+          ANON_ENV,
+        );
+        expect(queuedLogs.exitCode, queuedLogs.output).toBe(4);
+        expect(queuedLogs.stderr).toContain(
+          `ERROR: Queue item ${cancelledQueueUrl} was cancelled before its build started.`,
+        );
+      } finally {
+        await runJenkinsScript(setAnonymousReadScript(false));
+      }
+
+      // 2) Positional queue URL on non-queue command & positional build URL on job-only command fail cleanly (exit 2).
+      const queueOnStatus = await invokeCli(
+        home,
+        ["status", cancelledQueueUrl, "--json"],
+        ANON_ENV,
+      );
+      expect(queueOnStatus.exitCode, queueOnStatus.output).toBe(2);
+      expect(JSON.parse(queueOnStatus.stdout).error.code).toBe(
+        "INVALID_BUILD_SELECTOR",
+      );
+
+      const buildOnHistory = await invokeCli(
+        home,
+        ["history", smokeBuildUrl, "--json"],
+        ANON_ENV,
+      );
+      expect(buildOnHistory.exitCode, buildOnHistory.output).toBe(2);
+      expect(JSON.parse(buildOnHistory.stdout).error.code).toBe(
+        "INVALID_BUILD_SELECTOR",
+      );
+
+      // 3) With a different default profile + matching non-default profile, positional URL auto-selects the matching profile.
+      await Bun.write(
+        `${home}/.config/jenkins-cli/jenkins-cli-config.json`,
+        JSON.stringify({
+          version: 2,
+          defaultProfile: "other",
+          profiles: {
+            other: {
+              jenkinsUrl: "https://other.invalid.example",
+              jenkinsUser: "other",
+              jenkinsApiToken: "other-token",
+            },
+            local: {
+              jenkinsUrl: jenkinsUrl!,
+              jenkinsUser: process.env.JENKINS_INTEGRATION_USER!,
+              jenkinsApiToken: process.env.JENKINS_INTEGRATION_TOKEN!,
+            },
+          },
+        }),
+      );
+      const autoMatched = await invokeCli(
+        home,
+        ["wait", smokeBuildUrl, "--json"],
+        ANON_ENV,
+      );
+      expect(autoMatched.exitCode, autoMatched.output).toBe(0);
+    });
+  }, 120_000);
 });

@@ -2,7 +2,9 @@
 
 use serde::Serialize;
 
-use super::{check_job_exclusivity, job_query, open_session_with_target, read_path_or_stdin};
+use super::{
+    check_job_exclusivity, open_session_for_target, read_path_or_stdin, resolve_command_target,
+};
 use crate::cli::args::GlobalArgs;
 use crate::cli::commands::ConfigArgs;
 use crate::config::resolve::assert_protected_mutation_allowed;
@@ -10,7 +12,7 @@ use crate::context::Context;
 use crate::error::CliError;
 use crate::output::{emit_json_success, print_ok, write_stdout};
 use crate::session::OutputMode;
-use crate::targets::{UrlFlag, resolve_job_target_explicit};
+use crate::targets::{TargetPolicy, resolve_job_target_explicit};
 
 #[derive(Debug, Serialize)]
 struct Applied {
@@ -29,14 +31,9 @@ pub async fn run(
             vec!["Remove the extra --apply and try again.".to_string()],
         ));
     }
-    let session = open_session_with_target(
-        ctx,
-        global,
-        "job config",
-        &[(UrlFlag::JobUrl, args.job.job_url.as_deref())],
-    )?;
-    let job = job_query(&args.job)?;
-    check_job_exclusivity(job.as_deref(), args.job.job_url.as_deref())?;
+    let target_args = resolve_command_target(&args.job, None, None, TargetPolicy::JobOnly)?;
+    let session = open_session_for_target(ctx, global, "job config", &target_args)?;
+    check_job_exclusivity(target_args.job.as_deref(), target_args.job_url.as_deref())?;
     let non_interactive = !session.interactive();
     let Some(path) = &args.apply else {
         if session.mode == OutputMode::Json {
@@ -47,8 +44,8 @@ pub async fn run(
         }
         let target = resolve_job_target_explicit(
             &session,
-            job.as_deref(),
-            args.job.job_url.as_deref(),
+            target_args.job.as_deref(),
+            target_args.job_url.as_deref(),
             non_interactive,
         )
         .await?;
@@ -64,8 +61,8 @@ pub async fn run(
     let config_xml = read_config_xml(path, "--apply")?;
     let target = resolve_job_target_explicit(
         &session,
-        job.as_deref(),
-        args.job.job_url.as_deref(),
+        target_args.job.as_deref(),
+        target_args.job_url.as_deref(),
         non_interactive,
     )
     .await?;

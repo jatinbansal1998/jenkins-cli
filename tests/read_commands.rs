@@ -986,3 +986,356 @@ async fn url_first_resolution_auto_matches_profiles_and_keeps_public_urls_anonym
         "{doc}"
     );
 }
+
+#[tokio::test]
+async fn positional_resource_urls_auto_detect_kind_resolve_profiles_and_reject_conflicts() {
+    let public_server = MockServer::start().await;
+    let public_uri = public_server.uri();
+
+    let status_recording = recorded("build-status");
+    let mut build_status: serde_json::Value =
+        serde_json::from_str(status_recording["response"]["body"].as_str().unwrap()).unwrap();
+    build_status["number"] = 42.into();
+    build_status["building"] = false.into();
+    build_status["result"] = "SUCCESS".into();
+    build_status["url"] = format!("{public_uri}/job/app/42/").into();
+
+    // Standard job + build.
+    Mock::given(method("GET"))
+        .and(path("/job/app/42/api/json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(build_status.clone()))
+        .mount(&public_server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/job/app/42/wfapi/describe"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&public_server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/job/app/42/logText/progressiveText"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("x-text-size", "12")
+                .set_body_string("hello world\n"),
+        )
+        .mount(&public_server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/job/app/42/testReport/api/json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "passCount": 2,
+            "failCount": 0,
+            "skipCount": 0,
+            "duration": 0.5,
+            "suites": []
+        })))
+        .mount(&public_server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/job/app/api/json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "name": "app",
+            "fullName": "app",
+            "url": format!("{public_uri}/job/app/"),
+            "property": [],
+            "builds": [build_status],
+            "lastBuild": {
+                "number": 42,
+                "url": format!("{public_uri}/job/app/42/"),
+                "result": "SUCCESS",
+                "building": false
+            }
+        })))
+        .mount(&public_server)
+        .await;
+
+    // Context-prefixed nested folder build (`/jenkins/job/team/job/api/42/`).
+    let mut prefixed_status = build_status.clone();
+    prefixed_status["url"] = format!("{public_uri}/jenkins/job/team/job/api/42/").into();
+    Mock::given(method("GET"))
+        .and(path("/jenkins/job/team/job/api/42/api/json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(prefixed_status))
+        .mount(&public_server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/jenkins/job/team/job/api/42/wfapi/describe"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&public_server)
+        .await;
+
+    // Numeric job name (`/job/42/`) and its build #1 (`/job/42/1/`).
+    let mut numeric_build = build_status.clone();
+    numeric_build["number"] = 1.into();
+    numeric_build["url"] = format!("{public_uri}/job/42/1/").into();
+    Mock::given(method("GET"))
+        .and(path("/job/42/1/api/json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(numeric_build.clone()))
+        .mount(&public_server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/job/42/1/wfapi/describe"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&public_server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/job/42/api/json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "name": "42",
+            "fullName": "42",
+            "url": format!("{public_uri}/job/42/"),
+            "property": [],
+            "builds": [numeric_build],
+            "lastBuild": {
+                "number": 1,
+                "url": format!("{public_uri}/job/42/1/"),
+                "result": "SUCCESS",
+                "building": false
+            }
+        })))
+        .mount(&public_server)
+        .await;
+
+    // Queue item that already transitioned to build #42.
+    Mock::given(method("GET"))
+        .and(path("/queue/item/9/api/json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": 9,
+            "cancelled": false,
+            "task": {
+                "name": "app",
+                "url": format!("{public_uri}/job/app/")
+            },
+            "executable": {
+                "number": 42,
+                "url": format!("{public_uri}/job/app/42/")
+            }
+        })))
+        .mount(&public_server)
+        .await;
+
+    // Separate staging controller matched via saved profile.
+    let staging_server = MockServer::start().await;
+    let staging_uri = staging_server.uri();
+    Mock::given(method("GET"))
+        .and(path("/job/api/7/api/json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "number": 7,
+            "building": false,
+            "result": "SUCCESS",
+            "url": format!("{staging_uri}/job/api/7/")
+        })))
+        .mount(&staging_server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/job/api/7/wfapi/describe"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&staging_server)
+        .await;
+
+    let home = TempDir::new().unwrap();
+    let config_dir = home.path().join("config");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    std::fs::write(
+        config_dir.join("jenkins-cli-config.json"),
+        serde_json::json!({
+            "version": 2,
+            "defaultProfile": "work",
+            "profiles": {
+                "work": {
+                    "jenkinsUrl": "https://work.internal.example",
+                    "jenkinsUser": "alice",
+                    "jenkinsApiToken": "work-secret-token"
+                },
+                "staging": {
+                    "jenkinsUrl": staging_uri,
+                    "jenkinsUser": "bob",
+                    "jenkinsApiToken": "staging-secret-token"
+                }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let build_url = format!("{public_uri}/job/app/42/");
+    let prefixed_build_url = format!("{public_uri}/jenkins/job/team/job/api/42/");
+    let job_url = format!("{public_uri}/job/app/");
+    let numeric_job_url = format!("{public_uri}/job/42/");
+    let numeric_build_url = format!("{public_uri}/job/42/1/");
+    let queue_url = format!("{public_uri}/queue/item/9/");
+    let staging_build_url = format!("{staging_uri}/job/api/7/");
+
+    // 1) Positional build, job, numeric-job, context-prefixed, and queue URLs work anonymously.
+    let ok_cases: &[Vec<&str>] = &[
+        vec!["wait", &build_url, "--json"],
+        vec!["status", &build_url, "--json"],
+        vec!["status", &build_url, "--non-interactive"],
+        vec!["status", &prefixed_build_url, "--json"],
+        vec!["logs", &build_url, "--no-follow"],
+        vec!["tests", &build_url, "--json"],
+        vec!["open", &build_url, "--json"],
+        vec!["status", &job_url, "--json"],
+        vec!["status", &job_url, "--non-interactive"],
+        vec!["history", &job_url, "--limit", "1", "--json"],
+        vec!["job", "params", &job_url, "--json"],
+        vec!["open", &job_url, "--json"],
+        vec!["history", &numeric_job_url, "--limit", "1", "--json"],
+        vec!["status", &numeric_job_url, "--build", "1", "--json"],
+        vec!["status", &numeric_build_url, "--json"],
+        vec!["wait", &queue_url, "--json"],
+        vec!["logs", &queue_url, "--no-follow"],
+    ];
+
+    for args in ok_cases {
+        let output = anon_cli(&home)
+            .args(args)
+            .timeout(Duration::from_secs(15))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "args={args:?} exit={:?}\nstdout={}\nstderr={}",
+            output.status.code(),
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    let public_reqs = public_server.received_requests().await.unwrap();
+    assert!(!public_reqs.is_empty());
+    for req in public_reqs {
+        assert!(
+            req.headers.get("authorization").is_none(),
+            "unmatched positional URL must not send saved profile credentials"
+        );
+    }
+
+    // 2) Positional URL matching a non-default profile auto-selects it without --profile.
+    let staging_ok = anon_cli(&home)
+        .args(["status", &staging_build_url, "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        staging_ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&staging_ok.stderr)
+    );
+    let staging_reqs = staging_server.received_requests().await.unwrap();
+    assert!(!staging_reqs.is_empty());
+    for req in staging_reqs {
+        assert_eq!(
+            req.headers
+                .get("authorization")
+                .expect("staging auth header")
+                .to_str()
+                .unwrap(),
+            "Basic Ym9iOnN0YWdpbmctc2VjcmV0LXRva2Vu"
+        );
+    }
+
+    // 3) Malformed / non-resource URLs fail with INVALID_BUILD_SELECTOR (exit 2), never fuzzy search.
+    let bad_root = format!("{public_uri}/");
+    let bad_subpage = format!("{public_uri}/job/app/42/console");
+    let bad_view = format!("{public_uri}/view/All/");
+    for bad in [&bad_root, &bad_subpage, &bad_view] {
+        let out = anon_cli(&home)
+            .args(["wait", bad, "--json"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{bad}");
+        let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(doc["error"]["code"], "INVALID_BUILD_SELECTOR", "{doc}");
+    }
+
+    // 4) Conflicting combinations with flags fail with INVALID_BUILD_SELECTOR (exit 2).
+    let conflict_cases: &[Vec<&str>] = &[
+        vec!["status", &build_url, "--job", "app", "--json"],
+        vec!["status", &build_url, "--job-url", &job_url, "--json"],
+        vec!["status", &build_url, "--build-url", &build_url, "--json"],
+        vec!["status", &build_url, "--build", "42", "--json"],
+        vec!["status", &job_url, "--job", "app", "--json"],
+        vec!["status", &job_url, "--job-url", &job_url, "--json"],
+        vec!["wait", &queue_url, "--job", "app", "--json"],
+        vec!["wait", &queue_url, "--queue-url", &queue_url, "--json"],
+        vec!["wait", &queue_url, "--build", "42", "--json"],
+    ];
+    for args in conflict_cases {
+        let out = anon_cli(&home).args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "args={args:?}");
+        let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(
+            doc["error"]["code"], "INVALID_BUILD_SELECTOR",
+            "args={args:?}: {doc}"
+        );
+    }
+
+    // 5) Positional queue URL rejected on every command that does not accept queue URLs.
+    let no_queue_commands: &[Vec<&str>] = &[
+        vec!["status", &queue_url, "--json"],
+        vec!["tests", &queue_url, "--json"],
+        vec!["artifacts", &queue_url, "--json"],
+        vec!["history", &queue_url, "--json"],
+        vec!["job", "params", &queue_url, "--json"],
+        vec!["job", "config", &queue_url, "--non-interactive"],
+        vec!["open", &queue_url, "--json"],
+        vec!["replay", &queue_url, "--print-script"],
+        vec!["input", "list", &queue_url, "--json"],
+        vec!["build", &queue_url, "--without-params", "--json"],
+        vec!["annotate", &queue_url, "--keep", "--json"],
+    ];
+    for args in no_queue_commands {
+        let out = anon_cli(&home).args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "args={args:?}");
+        let combined = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            combined.contains("--queue-url is not supported by this command."),
+            "args={args:?}: {combined}"
+        );
+    }
+
+    // 6) Positional build URL rejected on job-only commands, plain build, and cancel --all.
+    for args in [
+        vec!["history", &build_url, "--json"],
+        vec!["job", "params", &build_url, "--json"],
+        vec!["job", "config", &build_url, "--non-interactive"],
+    ] {
+        let out = anon_cli(&home).args(&args).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "args={args:?}");
+        let combined = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            combined.contains("Build URLs are not supported by this command."),
+            "args={args:?}: {combined}"
+        );
+    }
+
+    let plain_build = anon_cli(&home)
+        .args(["build", &build_url, "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(plain_build.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&plain_build.stdout)
+            .contains("--build and --build-url require --rerun or --from-stage.")
+    );
+
+    for args in [
+        vec!["cancel", &build_url, "--all", "--json"],
+        vec!["cancel", &queue_url, "--all", "--json"],
+    ] {
+        let out = anon_cli(&home).args(&args).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "args={args:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stdout)
+                .contains("--all cancels all active builds of a job"),
+            "args={args:?}"
+        );
+    }
+}
