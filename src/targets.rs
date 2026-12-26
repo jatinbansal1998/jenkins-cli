@@ -86,7 +86,7 @@ pub fn normalize_controller_target_url(
         )];
         if let Some(inferred) = infer_controller_base_url(value) {
             hints.push(format!(
-                "Or pass --url {inferred} to read a public controller without logging in."
+                "Or pass --url {inferred} (without --profile) to read a public controller anonymously."
             ));
         }
         return Err(CliError::new(
@@ -669,7 +669,7 @@ mod tests {
             other.hints,
             [
                 "Use a URL under https://jenkins.example.com/ci, or switch profiles.",
-                "Or pass --url https://jenkins.example.com/cid to read a public controller without logging in.",
+                "Or pass --url https://jenkins.example.com/cid (without --profile) to read a public controller anonymously.",
             ]
         );
         let with_query = normalize_controller_target_url(

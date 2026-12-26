@@ -242,7 +242,8 @@ pub async fn fetch_and_cache_jobs(
     env: &JobCacheEnv,
     cache_dir: &Path,
 ) -> Result<JobCache, CliError> {
-    let previous = read_job_cache(cache_dir, &env.jenkins_url);
+    let previous =
+        read_job_cache(cache_dir, &env.jenkins_url).filter(|cache| cache.user == env.jenkins_user);
     let mut jobs = client.list_jobs().await?;
     preserve_previous_remotes(&mut jobs, previous.as_ref().map(|c| c.jobs.as_slice()));
     for job in &mut jobs {

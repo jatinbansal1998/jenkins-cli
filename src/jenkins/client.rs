@@ -858,9 +858,18 @@ impl JenkinsClient {
             }
             _ => {}
         }
+        if super::http::is_login_or_foreign_url(resp.url(), self.http.base_url()) {
+            return Err(self.http.login_redirect_error("fetch test report"));
+        }
+        let ct = content_type_lower(resp.headers());
         let body = resp.bytes().await.map_err(|_| malformed_test_report())?;
-        let payload: ApiTestReport =
-            serde_json::from_slice(&body).map_err(|_| malformed_test_report())?;
+        let payload: ApiTestReport = serde_json::from_slice(&body).map_err(|_| {
+            let text = String::from_utf8_lossy(&body);
+            if is_html_body(&ct, &text) && super::http::is_login_redirect_html(&text) {
+                return self.http.login_redirect_error("fetch test report");
+            }
+            malformed_test_report()
+        })?;
         normalize_test_report(
             &payload,
             TestReportContext {
@@ -1321,6 +1330,9 @@ impl JenkinsClient {
             .text()
             .await
             .unwrap_or_default();
+        if super::http::is_login_redirect_html(&page) {
+            return Err(self.http.login_redirect_error(ctx));
+        }
         if let Some(scripts) = parse_replay_page(&page) {
             return Ok(scripts);
         }

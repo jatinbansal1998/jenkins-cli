@@ -317,8 +317,9 @@ Command-specific options:
     --user <name>     One-off Jenkins username override
     --token <token>   One-off Jenkins API token override
     (pass --url, --user, and --token together for authenticated one-off runs;
-     pass --url alone, or just --build-url/--job-url/--queue-url with no
-     configured controller, for anonymous read-only access)
+     pass --url alone for anonymous read-only access; direct --build-url /
+     --job-url / --queue-url auto-matches a saved profile by host or runs
+     read-only anonymously when no profile matches)
 
   read-only profiles (any command):
     --confirm-protected  Allow builds, cancels, creates, config changes,

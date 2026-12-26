@@ -1,10 +1,15 @@
 //! Which controller, credentials and HTTP settings a command uses.
 //! Precedence:
-//! - credentials: `--url`/`--user`/`--token` (all three), `--url` alone
-//!   (anonymous read-only), then the selected or default profile, then
-//!   `JENKINS_URL`/`JENKINS_USER`/`JENKINS_API_TOKEN` (`JENKINS_URL` alone is
-//!   anonymous read-only), then an inferred base URL from
-//!   `--build-url`/`--job-url`/`--queue-url` (anonymous read-only);
+//! - explicit credentials/overrides: `--url`/`--user`/`--token` (all three),
+//!   `--url` alone (anonymous read-only), or explicit `--profile <name>`;
+//! - with a direct `--build-url`/`--job-url`/`--queue-url`/`--folder-url` and
+//!   no explicit override: match the URL against saved profiles by controller
+//!   origin + path (1 match selects it; >1 picks default if in the set else
+//!   fails ambiguously; 0 matches runs anonymously without sending any
+//!   profile's credentials);
+//! - otherwise: default profile, then `JENKINS_URL`/`JENKINS_USER`/
+//!   `JENKINS_API_TOKEN` (`JENKINS_URL` alone is anonymous read-only), then an
+//!   inferred controller base URL from the target URL (anonymous read-only);
 //! - timeout and retries: flag, then env var, then profile field;
 //! - branch parameter: `JENKINS_BRANCH_PARAM`, then profile, then `BRANCH`;
 //! - crumb: `JENKINS_USE_CRUMB` (when set at all), then profile, then on
@@ -131,7 +136,7 @@ pub fn load_env(
             let protected = find_protected_profile_for_url(config.as_ref(), &url);
             (url, user, Secret::from(token), false, None, None, protected)
         } else if let Some(url) = cli_url {
-            let url = normalize_url(&url)?;
+            let url = normalize_anonymous_url(&url)?;
             (
                 url,
                 String::new(),
@@ -141,7 +146,56 @@ pub fn load_env(
                 None,
                 None,
             )
-        } else if let Some(name) = resolve_active_profile_name(config.as_ref(), requested_profile)?
+        } else if let Some(name) = requested_profile {
+            let name = resolve_active_profile_name(config.as_ref(), Some(name))?
+                .expect("explicit profile resolves or errors");
+            let p = config
+                .as_ref()
+                .and_then(|c| c.profiles.get(&name))
+                .expect("resolved profile exists");
+            (
+                normalize_url(&p.jenkins_url)?,
+                p.jenkins_user.clone(),
+                p.jenkins_api_token.clone(),
+                false,
+                Some(name.clone()),
+                Some(p),
+                p.protected.then_some(name),
+            )
+        } else if let Some((flag, raw_target)) = options
+            .target_url
+            .as_ref()
+            .filter(|(_, raw)| !raw.trim().is_empty())
+            && let Some(cfg) = config.as_ref().filter(|c| !c.profiles.is_empty())
+        {
+            let inferred = infer_controller_base_url(raw_target).ok_or_else(|| {
+                CliError::new(
+                    ErrorCode::InvalidBuildSelector,
+                    format!("Invalid --{} value.", flag.as_str()),
+                    "Use a plain http:// or https:// URL without credentials, query parameters, or fragments.",
+                )
+            })?;
+            match resolve_profile_for_target_url(cfg, raw_target, &inferred)? {
+                Some((name, p)) => (
+                    normalize_url(&p.jenkins_url)?,
+                    p.jenkins_user.clone(),
+                    p.jenkins_api_token.clone(),
+                    false,
+                    Some(name.clone()),
+                    Some(p),
+                    p.protected.then_some(name),
+                ),
+                None => (
+                    normalize_anonymous_url(&inferred)?,
+                    String::new(),
+                    Secret::from(String::new()),
+                    true,
+                    None,
+                    None,
+                    None,
+                ),
+            }
+        } else if let Some(name) = resolve_active_profile_name(config.as_ref(), None)?
             && let Some(p) = config.as_ref().and_then(|c| c.profiles.get(&name))
         {
             (
@@ -174,7 +228,7 @@ pub fn load_env(
                     normalize_optional_string(env.jenkins_api_token.as_ref().map(Secret::expose));
                 if env_user.is_none() && env_token.is_none() {
                     (
-                        normalize_url(&url)?,
+                        normalize_anonymous_url(&url)?,
                         String::new(),
                         Secret::from(String::new()),
                         true,
@@ -217,7 +271,7 @@ pub fn load_env(
                 )
             })?;
                 (
-                    normalize_url(&inferred)?,
+                    normalize_anonymous_url(&inferred)?,
                     String::new(),
                     Secret::from(String::new()),
                     true,
@@ -335,6 +389,88 @@ fn resolve_active_profile_name(
             Err(missing_profile_error(&name, &available, true))
         }
         None => Ok(config.default_profile_name()),
+    }
+}
+
+/// Rejects embedded URL userinfo so anonymous sessions never transmit Basic
+/// credentials through reqwest or log unredacted secrets under `--debug`.
+fn normalize_anonymous_url(raw: &str) -> Result<String, CliError> {
+    let normalized = normalize_url(raw)?;
+    if let Ok(parsed) = url::Url::parse(&normalized)
+        && (!parsed.username().is_empty() || parsed.password().is_some())
+    {
+        return Err(CliError::usage(
+            "Anonymous Jenkins URLs cannot contain embedded credentials.",
+            "Remove the username and password from the URL, or pass --url, --user, and --token separately.",
+        ));
+    }
+    Ok(normalized)
+}
+
+/// Finds the saved profile whose controller origin + context path contains
+/// `raw_target`. Most-specific context path wins; when multiple profiles share
+/// the same controller, the default profile wins if it is among them, else an
+/// ambiguity error names the candidates so the caller passes `--profile`.
+fn resolve_profile_for_target_url<'a>(
+    config: &'a JenkinsConfig,
+    raw_target: &str,
+    inferred_base: &str,
+) -> Result<Option<(String, &'a ProfileConfig)>, CliError> {
+    let Ok(target) = url::Url::parse(raw_target.trim()) else {
+        return Ok(None);
+    };
+    let target_path = target.path().trim_end_matches('/');
+    let mut best_len: Option<usize> = None;
+    let mut matches: Vec<(&String, &'a ProfileConfig)> = Vec::new();
+    for (name, profile) in &config.profiles {
+        let Ok(controller_raw) = normalize_url(&profile.jenkins_url) else {
+            continue;
+        };
+        let Ok(controller) = url::Url::parse(&controller_raw) else {
+            continue;
+        };
+        if target.origin() != controller.origin() {
+            continue;
+        }
+        let controller_path = controller.path().trim_end_matches('/');
+        let inside = controller_path.is_empty()
+            || target_path == controller_path
+            || target_path
+                .strip_prefix(controller_path)
+                .is_some_and(|rest| rest.starts_with('/'));
+        if !inside {
+            continue;
+        }
+        let len = controller_path.len();
+        match best_len {
+            Some(best) if len < best => continue,
+            Some(best) if len > best => {
+                best_len = Some(len);
+                matches.clear();
+            }
+            None => best_len = Some(len),
+            _ => {}
+        }
+        matches.push((name, profile));
+    }
+    match matches.as_slice() {
+        [] => Ok(None),
+        [(name, profile)] => Ok(Some(((*name).clone(), *profile))),
+        _ => {
+            if let Some(default_name) = config.default_profile_name()
+                && let Some((name, profile)) = matches.iter().find(|(n, _)| **n == default_name)
+            {
+                return Ok(Some(((*name).clone(), *profile)));
+            }
+            let names: Vec<&str> = matches.iter().map(|(n, _)| n.as_str()).collect();
+            Err(CliError::usage(
+                format!(
+                    "Multiple profiles match {inferred_base}: {}.",
+                    names.join(", ")
+                ),
+                "Pass --profile <name> to choose which credentials to use.",
+            ))
+        }
     }
 }
 
@@ -631,10 +767,103 @@ mod tests {
         assert_eq!(inferred.jenkins_url, "https://ci.example.com/jenkins");
         assert!(inferred.anonymous);
 
-        // With a saved profile, target_url does NOT bypass the active profile.
-        let active = load(&with_profiles, &inferred_opts, &EnvSnapshot::default()).unwrap();
-        assert_eq!(active.jenkins_url, "https://work.example.com");
-        assert!(!active.anonymous);
+        // With saved profiles, an unmatched target_url runs anonymously without leaking profile creds.
+        let unmatched = load(&with_profiles, &inferred_opts, &EnvSnapshot::default()).unwrap();
+        assert_eq!(unmatched.jenkins_url, "https://ci.example.com/jenkins");
+        assert!(unmatched.anonymous);
+        assert_eq!(unmatched.profile_name, None);
+
+        // With saved profiles, a target_url matching a non-default profile auto-selects it (preserving protection).
+        let prod_target = LoadEnvOptions {
+            target_url: Some((
+                UrlFlag::BuildUrl,
+                "https://prod.example.com/job/api/42/".to_string(),
+            )),
+            ..LoadEnvOptions::default()
+        };
+        let matched = load(&with_profiles, &prod_target, &EnvSnapshot::default()).unwrap();
+        assert_eq!(matched.jenkins_url, "https://prod.example.com");
+        assert!(!matched.anonymous);
+        assert_eq!(matched.profile_name.as_deref(), Some("prod"));
+        assert_eq!(matched.protected_profile_name.as_deref(), Some("prod"));
+
+        // Explicit --profile stays pinned and does not switch to another profile or anonymous.
+        let pinned_profile = LoadEnvOptions {
+            profile: Some("work".to_string()),
+            target_url: prod_target.target_url.clone(),
+            ..LoadEnvOptions::default()
+        };
+        let pinned = load(&with_profiles, &pinned_profile, &EnvSnapshot::default()).unwrap();
+        assert_eq!(pinned.profile_name.as_deref(), Some("work"));
+        assert_eq!(pinned.jenkins_url, "https://work.example.com");
+
+        // Multiple non-default profiles for the same controller fail unambiguously.
+        let multi_same_host = fixture(Some(
+            r#"{
+              "version": 2,
+              "defaultProfile": "work",
+              "profiles": {
+                "work": {"jenkinsUrl": "https://work.example.com", "jenkinsUser": "w", "jenkinsApiToken": "wt"},
+                "staging-admin": {"jenkinsUrl": "https://staging.example.com", "jenkinsUser": "sa", "jenkinsApiToken": "sat"},
+                "staging-ro": {"jenkinsUrl": "https://staging.example.com", "jenkinsUser": "sr", "jenkinsApiToken": "srt"}
+              }
+            }"#,
+        ));
+        let staging_target = LoadEnvOptions {
+            target_url: Some((
+                UrlFlag::JobUrl,
+                "https://staging.example.com/job/api/".to_string(),
+            )),
+            ..LoadEnvOptions::default()
+        };
+        let ambig = load(&multi_same_host, &staging_target, &EnvSnapshot::default()).unwrap_err();
+        assert_eq!(ambig.code, ErrorCode::InvalidUsage);
+        assert!(ambig.message.contains("staging-admin"), "{}", ambig.message);
+        assert!(ambig.message.contains("staging-ro"), "{}", ambig.message);
+
+        // Multiple profiles on the default controller pick the default profile.
+        let multi_default_host = fixture(Some(
+            r#"{
+              "version": 2,
+              "defaultProfile": "work",
+              "profiles": {
+                "work": {"jenkinsUrl": "https://work.example.com", "jenkinsUser": "w", "jenkinsApiToken": "wt"},
+                "work-ro": {"jenkinsUrl": "https://work.example.com", "jenkinsUser": "r", "jenkinsApiToken": "rt"}
+              }
+            }"#,
+        ));
+        let work_target = LoadEnvOptions {
+            target_url: Some((
+                UrlFlag::JobUrl,
+                "https://work.example.com/job/api/".to_string(),
+            )),
+            ..LoadEnvOptions::default()
+        };
+        let resolved_default =
+            load(&multi_default_host, &work_target, &EnvSnapshot::default()).unwrap();
+        assert_eq!(resolved_default.profile_name.as_deref(), Some("work"));
+
+        // Embedded credentials in anonymous --url or JENKINS_URL are rejected.
+        let embedded_cli = LoadEnvOptions {
+            url: Some("https://u:p@public.example.com".to_string()),
+            ..LoadEnvOptions::default()
+        };
+        assert_eq!(
+            load(&empty, &embedded_cli, &EnvSnapshot::default())
+                .unwrap_err()
+                .code,
+            ErrorCode::InvalidUsage
+        );
+        let embedded_env = EnvSnapshot {
+            jenkins_url: Some("https://u:p@public.example.com".to_string()),
+            ..EnvSnapshot::default()
+        };
+        assert_eq!(
+            load(&empty, &LoadEnvOptions::default(), &embedded_env)
+                .unwrap_err()
+                .code,
+            ErrorCode::InvalidUsage
+        );
 
         // Malformed target_url with no configured controller reports InvalidBuildSelector.
         let bad_target = LoadEnvOptions {

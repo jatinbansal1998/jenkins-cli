@@ -686,7 +686,7 @@ async fn anonymous_reads_report_clear_auth_errors_on_403_redirect_and_commence_l
         );
     }
 
-    // 3) HTTP 200 HTML /securityRealm/commenceLogin bounce from a proxy.
+    // 3) HTTP 200 HTML /securityRealm/commenceLogin bounce from a proxy (status, tests, replay).
     {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
@@ -698,9 +698,58 @@ async fn anonymous_reads_report_clear_auth_errors_on_403_redirect_and_commence_l
             )
             .mount(&server)
             .await;
+        Mock::given(method("GET"))
+            .and(path("/job/gradle-check/82497/replay/"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/html;charset=utf-8")
+                    .set_body_string(commence_login_html),
+            )
+            .mount(&server)
+            .await;
         let build_url = format!("{}/job/gradle-check/82497/", server.uri());
         let output = anon_cli(&home)
             .args(["status", "--build-url", &build_url, "--json"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(3));
+        let doc: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(doc["error"]["code"], "JENKINS_LOGIN_REDIRECT", "{doc}");
+
+        let replay = anon_cli(&home)
+            .args(["replay", "--build-url", &build_url, "--print-script"])
+            .output()
+            .unwrap();
+        assert_eq!(replay.status.code(), Some(3));
+        let stderr = String::from_utf8_lossy(&replay.stderr);
+        assert!(stderr.contains("jenkins-cli auth login"), "{stderr}");
+    }
+
+    // 4) Public build status + HTTP 200 HTML login bounce on testReport/api/json.
+    {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/job/gradle-check/82497/api/json"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "number": 82497,
+                "building": false,
+                "result": "SUCCESS",
+                "url": format!("{}/job/gradle-check/82497/", server.uri())
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/job/gradle-check/82497/testReport/api/json"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/html;charset=utf-8")
+                    .set_body_string(commence_login_html),
+            )
+            .mount(&server)
+            .await;
+        let build_url = format!("{}/job/gradle-check/82497/", server.uri());
+        let output = anon_cli(&home)
+            .args(["tests", "--build-url", &build_url, "--json"])
             .output()
             .unwrap();
         assert_eq!(output.status.code(), Some(3));
@@ -807,23 +856,41 @@ async fn mutating_commands_refuse_anonymous_sessions_before_contacting_jenkins()
 }
 
 #[tokio::test]
-async fn anonymous_url_overrides_saved_profile_without_leaking_credentials() {
-    let server = MockServer::start().await;
-    let uri = server.uri();
+async fn url_first_resolution_auto_matches_profiles_and_keeps_public_urls_anonymous() {
+    let public_server = MockServer::start().await;
+    let public_uri = public_server.uri();
     Mock::given(method("GET"))
         .and(path("/job/app/42/api/json"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
             "number": 42,
             "building": false,
             "result": "SUCCESS",
-            "url": format!("{uri}/job/app/42/")
+            "url": format!("{public_uri}/job/app/42/")
         })))
-        .mount(&server)
+        .mount(&public_server)
         .await;
     Mock::given(method("GET"))
         .and(path("/job/app/42/wfapi/describe"))
         .respond_with(ResponseTemplate::new(404))
-        .mount(&server)
+        .mount(&public_server)
+        .await;
+
+    let staging_server = MockServer::start().await;
+    let staging_uri = staging_server.uri();
+    Mock::given(method("GET"))
+        .and(path("/job/api/7/api/json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "number": 7,
+            "building": false,
+            "result": "SUCCESS",
+            "url": format!("{staging_uri}/job/api/7/")
+        })))
+        .mount(&staging_server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/job/api/7/wfapi/describe"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&staging_server)
         .await;
 
     let home = TempDir::new().unwrap();
@@ -831,14 +898,82 @@ async fn anonymous_url_overrides_saved_profile_without_leaking_credentials() {
     std::fs::create_dir_all(&config_dir).unwrap();
     std::fs::write(
         config_dir.join("jenkins-cli-config.json"),
-        r#"{"version":2,"defaultProfile":"work","profiles":{"work":{"jenkinsUrl":"https://work.internal.example","jenkinsUser":"alice","jenkinsApiToken":"super-secret-token"}}}"#,
+        serde_json::json!({
+            "version": 2,
+            "defaultProfile": "work",
+            "profiles": {
+                "work": {
+                    "jenkinsUrl": "https://work.internal.example",
+                    "jenkinsUser": "alice",
+                    "jenkinsApiToken": "work-secret-token"
+                },
+                "staging": {
+                    "jenkinsUrl": staging_uri,
+                    "jenkinsUser": "bob",
+                    "jenkinsApiToken": "staging-secret-token"
+                }
+            }
+        })
+        .to_string(),
     )
     .unwrap();
 
-    let build_url = format!("{uri}/job/app/42/");
-    // Without --url, the active profile stays in force and refuses cross-controller URLs.
+    let public_build_url = format!("{public_uri}/job/app/42/");
+    let staging_build_url = format!("{staging_uri}/job/api/7/");
+
+    // 1) Unmatched public --build-url runs anonymously without --url and never leaks work/staging creds.
+    let public_ok = anon_cli(&home)
+        .args(["status", "--build-url", &public_build_url, "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        public_ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&public_ok.stderr)
+    );
+    let public_reqs = public_server.received_requests().await.unwrap();
+    assert!(!public_reqs.is_empty());
+    for req in public_reqs {
+        assert!(req.headers.get("authorization").is_none());
+    }
+
+    // 2) Non-default profile URL auto-selects staging without passing --profile staging.
+    let staging_ok = anon_cli(&home)
+        .args(["status", "--build-url", &staging_build_url, "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        staging_ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&staging_ok.stderr)
+    );
+    let staging_reqs = staging_server.received_requests().await.unwrap();
+    assert!(!staging_reqs.is_empty());
+    for req in staging_reqs {
+        let auth = req
+            .headers
+            .get("authorization")
+            .expect("staging credentials sent")
+            .to_str()
+            .unwrap();
+        assert!(auth.starts_with("Basic "), "{auth}");
+        // Must be bob:staging-secret-token, never alice:work-secret-token.
+        assert_eq!(
+            auth, "Basic Ym9iOnN0YWdpbmctc2VjcmV0LXRva2Vu",
+            "wrong credentials sent to staging"
+        );
+    }
+
+    // 3) Explicit --profile work stays pinned and refuses cross-controller URLs.
     let blocked = anon_cli(&home)
-        .args(["status", "--build-url", &build_url, "--json"])
+        .args([
+            "status",
+            "--profile",
+            "work",
+            "--build-url",
+            &public_build_url,
+            "--json",
+        ])
         .output()
         .unwrap();
     assert_eq!(blocked.status.code(), Some(2));
@@ -847,23 +982,7 @@ async fn anonymous_url_overrides_saved_profile_without_leaking_credentials() {
     assert!(
         doc["error"]["hints"]
             .to_string()
-            .contains(&format!("--url {uri}")),
+            .contains(&format!("--url {public_uri} (without --profile)")),
         "{doc}"
     );
-
-    // Passing --url overrides the profile anonymously and sends no Authorization header.
-    let allowed = anon_cli(&home)
-        .args(["status", "--url", &uri, "--build-url", &build_url, "--json"])
-        .output()
-        .unwrap();
-    assert!(
-        allowed.status.success(),
-        "{}",
-        String::from_utf8_lossy(&allowed.stderr)
-    );
-    let received = server.received_requests().await.unwrap();
-    assert!(!received.is_empty());
-    for req in received {
-        assert!(req.headers.get("authorization").is_none());
-    }
 }

@@ -261,6 +261,33 @@ describe.skipIf(!jenkinsUrl)("past fixes on real Jenkins", () => {
         ANON_ENV,
       );
       expect(restored.exitCode, restored.output).toBe(3);
+
+      // 5) With a different default profile + matching non-default profile, bare --build-url auto-selects the matching profile.
+      await Bun.write(
+        `${home}/.config/jenkins-cli/jenkins-cli-config.json`,
+        JSON.stringify({
+          version: 2,
+          defaultProfile: "other",
+          profiles: {
+            other: {
+              jenkinsUrl: "https://other.invalid.example",
+              jenkinsUser: "other",
+              jenkinsApiToken: "other-token",
+            },
+            local: {
+              jenkinsUrl: jenkinsUrl!,
+              jenkinsUser: process.env.JENKINS_INTEGRATION_USER!,
+              jenkinsApiToken: process.env.JENKINS_INTEGRATION_TOKEN!,
+            },
+          },
+        }),
+      );
+      const autoMatched = await invokeCli(
+        home,
+        ["status", "--build-url", smokeBuildUrl, "--json"],
+        ANON_ENV,
+      );
+      expect(autoMatched.exitCode, autoMatched.output).toBe(0);
     });
   }, 120_000);
 });
