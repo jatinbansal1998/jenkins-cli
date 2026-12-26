@@ -159,7 +159,8 @@ pub(crate) fn is_same_origin_login_url(resolved: &url::Url, base_url: &str) -> b
     rel == "/login"
         || rel.starts_with("/login/")
         || rel.starts_with("/securityrealm/")
-        || rel.contains("/commencelogin")
+        || rel == "/commencelogin"
+        || rel.starts_with("/commencelogin/")
 }
 
 pub(crate) fn is_login_or_foreign_url(resolved: &url::Url, base_url: &str) -> bool {

@@ -4364,6 +4364,21 @@ describe.skipIf(!integrationEnabled)(
         expect(splitLogLines(boundedLines.stdout).length).toBe(3);
         expect(boundedLines.stderr).toContain("HINT: Output truncated at ");
 
+        const fullJsonl = await runCli(home, [
+          "logs",
+          "--job",
+          "cli-pipeline-logs",
+          "--build",
+          logNum,
+          "--no-follow",
+          "--jsonl",
+        ]);
+        const fullComplete = fullJsonl.stdout
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line) as { type: string; offset?: number })
+          .find((e) => e.type === "complete");
+
         const boundedJsonl = await runCli(home, [
           "logs",
           "--job",
@@ -4398,7 +4413,10 @@ describe.skipIf(!integrationEnabled)(
         const complete = events.find((e) => e.type === "complete");
         expect(complete?.truncated).toBe(true);
         expect(complete?.offset).toBe(chunks.at(-1)?.nextOffset);
-        expect(complete?.offset).toBeLessThanOrEqual(120);
+        // Raw Jenkins byte offset includes stripped concealed console notes, so
+        // it is at least the emitted text length and strictly less than the full log.
+        expect(complete?.offset).toBeGreaterThanOrEqual(chunkBytes);
+        expect(complete?.offset).toBeLessThan(fullComplete?.offset ?? 0);
 
         // Pipeline stage log budget (`--stage Prepare --max-bytes 60 --jsonl`).
         const stageBounded = await runCli(home, [
@@ -4437,7 +4455,7 @@ describe.skipIf(!integrationEnabled)(
         const stageComplete = stageEvents.find((e) => e.type === "complete");
         expect(stageComplete?.truncated).toBe(true);
         expect(stageComplete?.offset).toBe(stageChunks.at(-1)?.nextOffset);
-        expect(stageComplete?.offset).toBeLessThanOrEqual(60);
+        expect(stageComplete?.offset).toBeGreaterThanOrEqual(stageBytes);
 
         // Human size suffix (`1KB`) stops early on a 5 MB log instead of downloading it all.
         const largeBuild = parseJson<{ data: { buildNumber: number } }>(

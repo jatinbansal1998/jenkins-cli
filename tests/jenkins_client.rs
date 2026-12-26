@@ -1284,6 +1284,23 @@ async fn write_endpoints_reject_sso_redirects_and_allow_job_named_login() {
         .unwrap();
     assert_eq!(bytes, 14);
     assert_eq!(std::fs::read_to_string(&out).unwrap(), "cloud-artifact");
+
+    // 7. A job literally named `commenceLogin` is not rejected as an auth redirect.
+    Mock::given(method("GET"))
+        .and(path("/job/commenceLogin/config.xml"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "application/xml")
+                .set_body_string("<project><description>ok</description></project>"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let xml = c
+        .get_job_config_xml(&format!("{}/job/commenceLogin/", server.uri()))
+        .await
+        .unwrap();
+    assert!(xml.contains("<description>ok</description>"), "{xml}");
 }
 
 #[tokio::test]

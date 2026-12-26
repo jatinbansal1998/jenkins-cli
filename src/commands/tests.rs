@@ -856,6 +856,7 @@ mod unit_tests {
                 oldest_retained_build: Some(1),
                 offset,
                 limit,
+                has_previous: offset > 0,
                 has_next: end < retained.len(),
             }))
         })
@@ -884,6 +885,7 @@ mod unit_tests {
                 oldest_retained_build: Some(1),
                 offset,
                 limit,
+                has_previous: offset > 0,
                 has_next: true,
             }))
         })
