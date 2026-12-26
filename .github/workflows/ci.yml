@@ -52,7 +52,8 @@ jobs:
               "") ;;
               docs/* | assets/* | site/* | .github/ISSUE_TEMPLATE/* | .github/workflows/pages.yml | *.md) ;;
               src/* | tests/*.rs | Cargo.toml | Cargo.lock | rust-toolchain.toml | clippy.toml) code=true rust=true ;;
-              # The Rust test and keychain-handoff jobs run these too.
+              benches/*) rust=true ;;
+              # The Rust test job (including keychain handoff) runs these too.
               scripts/run-with-linux-keyring.ts | scripts/run-bounded.ts) code=true rust=true harness=true ;;
               scripts/render-demo.ts | scripts/check-docs-paths.ts | scripts/compare-bench.ts | scripts/record-github-fixtures.ts) harness=true ;;
               bun.lock | knip.json | .oxlintrc.json | .oxfmtrc.json) harness=true ;;
@@ -60,7 +61,9 @@ jobs:
                 harness=true
                 if [ "$(package_without_dev_deps "$BASE_SHA")" != "$(package_without_dev_deps HEAD)" ]; then code=true; fi
                 ;;
-              scripts/*.ts | tests/*.ts | bunfig.toml | tsconfig.json) code=true harness=true ;;
+              tests/integration/* | tests/helpers.native-executable.ts) code=true harness=true ;;
+              tests/*.ts) harness=true ;;
+              scripts/*.ts | bunfig.toml | tsconfig.json) code=true harness=true ;;
               *) code=true rust=true harness=true ;;
             esac
           done <<< "$changed"
@@ -144,7 +147,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        include:
+          - os: ubuntu-latest
+            asset: jenkins-cli-linux-x64
+          - os: macos-latest
+            asset: jenkins-cli-darwin-arm64
+          - os: windows-latest
+            asset: jenkins-cli-windows-x64.exe
     runs-on: ${{ matrix.os == 'macos-latest' && github.event_name == 'pull_request' && vars.MACOS_RUNNER || matrix.os }}
     timeout-minutes: 25
     steps:
@@ -152,21 +161,21 @@ jobs:
         with:
           persist-credentials: false
 
+      # For the keyring runner on Linux and run-bounded.ts in keychain-handoff.sh;
+      # neither needs installed packages.
+      - uses: oven-sh/setup-bun@v2
+
       - name: Install the Rust toolchain rust-toolchain.toml pins
         run: rustup toolchain install --no-self-update
 
       - uses: Swatinem/rust-cache@v2
 
-      # quality lints on Linux only; this covers each OS's keychain code.
+      # quality lints Linux; this covers macOS and Windows keychain code.
       - name: Clippy
+        if: runner.os != 'Linux'
         run: cargo clippy --all-targets --locked -- -D warnings
 
       - uses: ./.github/actions/setup-keychain
-        if: runner.os == 'Linux'
-
-      # Only for the keyring runner, which needs no installed packages.
-      - uses: oven-sh/setup-bun@v2
-        if: runner.os == 'Linux'
 
       # cargo directly: the job's timeout-minutes bounds the run, which is
       # what `bun run test` adds locally.
@@ -181,6 +190,28 @@ jobs:
         env:
           NO_COLOR: "1"
         run: cargo test --locked
+
+      # Tokens saved by the released 1.x CLI must stay readable after the upgrade.
+      # Runs here so it reuses this job's Rust build, keychain setup, and macOS slot.
+      - name: Download jenkins-cli 1.1.1
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/old-cli"
+          gh release download v1.1.1 --repo "$GITHUB_REPOSITORY" --pattern "${{ matrix.asset }}" --dir "$RUNNER_TEMP/old-cli"
+          chmod +x "$RUNNER_TEMP/old-cli/${{ matrix.asset }}"
+          "$RUNNER_TEMP/old-cli/${{ matrix.asset }}" --version
+
+      - name: Store with 1.1.1, read with the Rust build (Linux)
+        if: runner.os == 'Linux'
+        run: bun scripts/run-with-linux-keyring.ts -- bash tests/keychain-handoff.sh "$RUNNER_TEMP/old-cli/${{ matrix.asset }}"
+
+      - name: Store with 1.1.1, read with the Rust build
+        if: runner.os != 'Linux'
+        shell: bash
+        run: bash tests/keychain-handoff.sh "$RUNNER_TEMP/old-cli/${{ matrix.asset }}"
 
   harness:
     name: Harness tests (${{ matrix.os }})
@@ -239,61 +270,3 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true' && github.event_name == 'push'
     uses: ./.github/workflows/release-build.yml
-
-  # Tokens saved by the released 1.x CLI must stay readable after the upgrade.
-  keychain-handoff:
-    name: Keychain handoff from 1.1.1 (${{ matrix.os }})
-    needs: changes
-    if: needs.changes.outputs.rust == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            asset: jenkins-cli-linux-x64
-          - os: macos-latest
-            asset: jenkins-cli-darwin-arm64
-          - os: windows-latest
-            asset: jenkins-cli-windows-x64.exe
-    runs-on: ${{ matrix.os == 'macos-latest' && github.event_name == 'pull_request' && vars.MACOS_RUNNER || matrix.os }}
-    timeout-minutes: 20
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      # For the keyring runner and run-bounded.ts, which keychain-handoff.sh
-      # bounds each step with; neither needs installed packages.
-      - uses: oven-sh/setup-bun@v2
-
-      - name: Install the Rust toolchain rust-toolchain.toml pins
-        run: rustup toolchain install --no-self-update
-
-      - uses: Swatinem/rust-cache@v2
-
-      - name: Download jenkins-cli 1.1.1
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/old-cli"
-          gh release download v1.1.1 --repo "$GITHUB_REPOSITORY" --pattern "${{ matrix.asset }}" --dir "$RUNNER_TEMP/old-cli"
-          chmod +x "$RUNNER_TEMP/old-cli/${{ matrix.asset }}"
-          "$RUNNER_TEMP/old-cli/${{ matrix.asset }}" --version
-
-      - uses: ./.github/actions/setup-keychain
-
-      - name: Build the handoff test
-        run: cargo test --locked --test keychain_handoff --no-run
-
-      - name: Store with 1.1.1, read with the Rust build (Linux)
-        if: runner.os == 'Linux'
-        run: bun scripts/run-with-linux-keyring.ts -- bash tests/keychain-handoff.sh "$RUNNER_TEMP/old-cli/${{ matrix.asset }}"
-
-      - name: Store with 1.1.1, read with the Rust build
-        if: runner.os != 'Linux'
-        shell: bash
-        run: bash tests/keychain-handoff.sh "$RUNNER_TEMP/old-cli/${{ matrix.asset }}"
