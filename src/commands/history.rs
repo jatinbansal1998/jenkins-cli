@@ -7,7 +7,7 @@ use super::input::{PendingInputsTarget, run_pending_inputs_menu};
 use super::trigger::{print_started, trigger};
 use super::{
     ActiveBuild, build, check_job_exclusivity, command_args, dispatch_active_build_action,
-    job_query, logs, open_session, parse_limit, rerun,
+    job_query, logs, open_session_with_target, parse_limit, rerun,
 };
 use crate::cli::args::GlobalArgs;
 use crate::cli::commands::HistoryArgs;
@@ -29,13 +29,18 @@ use crate::jenkins::normalize::{extract_branch_from_params, to_param_record};
 use crate::output::{JsonMeta, emit_json_success_with, print_line, print_ok};
 use crate::prompts::{self, PromptOption};
 use crate::session::{OutputMode, Session};
-use crate::targets::{JobTarget, resolve_job_target};
+use crate::targets::{JobTarget, UrlFlag, resolve_job_target};
 
 pub const HISTORY_PAGE_SIZE: u64 = 5;
 const HISTORY_CHANGE_LIMIT: u64 = 20;
 
 pub async fn run(ctx: &Context, global: &GlobalArgs, args: &HistoryArgs) -> Result<(), CliError> {
-    let session = open_session(ctx, global, "history")?;
+    let session = open_session_with_target(
+        ctx,
+        global,
+        "history",
+        &[(UrlFlag::JobUrl, args.job.job_url.as_deref())],
+    )?;
     run_with(ctx, &session, args).await?;
     Ok(())
 }

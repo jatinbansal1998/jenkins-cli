@@ -15,10 +15,10 @@ use serde::de::DeserializeOwned;
 
 use super::changes::link_previous_revisions;
 use super::http::{
-    Http, PostRequest, PostSubmission, Redirects, WriteKind, content_type_lower, error_chain,
-    header_text, invalid_json_error, is_gateway_error, is_html_body, is_jenkins_unavailable,
-    is_login_or_foreign_redirect, is_same_origin_login_url, join_url, login_redirect_error,
-    read_json, sanitize_redirect_location, url_path,
+    Http, PostRequest, PostSubmission, Redirects, WriteKind, anonymous_auth_hints,
+    content_type_lower, error_chain, header_text, invalid_json_error, is_gateway_error,
+    is_html_body, is_jenkins_unavailable, is_login_or_foreign_redirect, is_same_origin_login_url,
+    join_url, read_json, sanitize_redirect_location, url_path,
 };
 use super::models::*;
 use super::normalize::*;
@@ -369,7 +369,7 @@ impl JenkinsClient {
             .manual_redirects();
         let resp = self.http.post(&req, WriteKind::Idempotent).await?;
         if resp.status().is_redirection() {
-            return Err(login_redirect_error(ctx));
+            return Err(self.http.login_redirect_error(ctx));
         }
         let resp = self.http.expect_ok(resp, ctx).await?;
         if !resp.text().await.unwrap_or_default().trim().is_empty() {
@@ -821,10 +821,18 @@ impl JenkinsClient {
         let status = resp.status().as_u16();
         match status {
             401 | 403 => {
+                let hints = if self.http.is_anonymous() {
+                    anonymous_auth_hints()
+                } else {
+                    vec![
+                        "Ask a Jenkins administrator for permission to read the build and its test results."
+                            .to_string(),
+                    ]
+                };
                 return Err(CliError::new(
                     ErrorCode::TestReportPermissionDenied,
                     "Jenkins denied access to this build's test report.",
-                    "Ask a Jenkins administrator for permission to read the build and its test results.",
+                    hints,
                 ));
             }
             404 | 410 => {
@@ -850,9 +858,18 @@ impl JenkinsClient {
             }
             _ => {}
         }
+        if super::http::is_login_or_foreign_url(resp.url(), self.http.base_url()) {
+            return Err(self.http.login_redirect_error("fetch test report"));
+        }
+        let ct = content_type_lower(resp.headers());
         let body = resp.bytes().await.map_err(|_| malformed_test_report())?;
-        let payload: ApiTestReport =
-            serde_json::from_slice(&body).map_err(|_| malformed_test_report())?;
+        let payload: ApiTestReport = serde_json::from_slice(&body).map_err(|_| {
+            let text = String::from_utf8_lossy(&body);
+            if is_html_body(&ct, &text) && super::http::is_login_redirect_html(&text) {
+                return self.http.login_redirect_error("fetch test report");
+            }
+            malformed_test_report()
+        })?;
         normalize_test_report(
             &payload,
             TestReportContext {
@@ -912,7 +929,7 @@ impl JenkinsClient {
             return Err(self.http.http_error(resp, &ctx).await);
         }
         if is_same_origin_login_url(resp.url(), self.http.base_url()) {
-            return Err(login_redirect_error(&ctx));
+            return Err(self.http.login_redirect_error(&ctx));
         }
         let mut resp = resp;
         let io_err = |e: std::io::Error| {
@@ -1170,10 +1187,10 @@ impl JenkinsClient {
         let status = resp.status();
         if status.is_redirection() {
             let Some(loc) = header_text(resp.headers(), "location") else {
-                return Err(login_redirect_error(ctx));
+                return Err(self.http.login_redirect_error(ctx));
             };
             if is_login_or_foreign_redirect(&loc, request_url, self.http.base_url()) {
-                return Err(login_redirect_error(ctx));
+                return Err(self.http.login_redirect_error(ctx));
             }
             return Ok(());
         }
@@ -1185,7 +1202,7 @@ impl JenkinsClient {
                 .and_then(Result::ok)
                 .unwrap_or_default();
             if is_html_body(&ct, &body) {
-                return Err(login_redirect_error(ctx));
+                return Err(self.http.login_redirect_error(ctx));
             }
             return Ok(());
         }
@@ -1209,7 +1226,7 @@ impl JenkinsClient {
             )
             .await?;
         if resp.status().is_redirection() {
-            return Err(login_redirect_error(ctx));
+            return Err(self.http.login_redirect_error(ctx));
         }
         if resp.status() == StatusCode::NOT_FOUND {
             return Err(CliError::new(
@@ -1226,12 +1243,22 @@ impl JenkinsClient {
             .to_lowercase();
         let body = resp.text().await.unwrap_or_default();
         if is_html_body(&ct, &body) {
+            if self.http.is_anonymous() && super::http::is_login_redirect_html(&body) {
+                return Err(self.http.login_redirect_error(ctx));
+            }
             return Err(CliError::new(
                 ErrorCode::PipelineInputInvalidResponse,
                 format!(
                     "Unexpected Jenkins response while trying to {ctx}: received an HTML page instead of JSON."
                 ),
-                "A login page or proxy probably intercepted the request. Check the controller URL and credentials with `auth status`.",
+                if self.http.is_anonymous() {
+                    anonymous_auth_hints()
+                } else {
+                    vec![
+                        "A login page or proxy probably intercepted the request. Check the controller URL and credentials with `auth status`."
+                            .to_string(),
+                    ]
+                },
             ));
         }
         let data: serde_json::Value = serde_json::from_str(&body).map_err(|_| {
@@ -1286,7 +1313,7 @@ impl JenkinsClient {
             )
             .await?;
         if resp.status().is_redirection() {
-            return Err(login_redirect_error(ctx));
+            return Err(self.http.login_redirect_error(ctx));
         }
         if resp.status() == StatusCode::NOT_FOUND {
             self.assert_build_exists(build_url).await?;
@@ -1303,6 +1330,9 @@ impl JenkinsClient {
             .text()
             .await
             .unwrap_or_default();
+        if super::http::is_login_redirect_html(&page) {
+            return Err(self.http.login_redirect_error(ctx));
+        }
         if let Some(scripts) = parse_replay_page(&page) {
             return Ok(scripts);
         }
@@ -1377,7 +1407,7 @@ impl JenkinsClient {
             )
             .await?;
         if resp.status().is_redirection() {
-            return Err(login_redirect_error(ctx));
+            return Err(self.http.login_redirect_error(ctx));
         }
         if resp.status() == StatusCode::NOT_FOUND {
             self.assert_build_exists(build_url).await?;
@@ -1387,7 +1417,10 @@ impl JenkinsClient {
                 "Restart from stage works only for completed Declarative Pipeline builds with the Pipeline: Declarative plugin installed.",
             ));
         }
-        let data: ApiRestartInfo = read_json(self.http.expect_ok(resp, ctx).await?, ctx).await?;
+        let data: ApiRestartInfo = self
+            .http
+            .read_json_checked(self.http.expect_ok(resp, ctx).await?, ctx)
+            .await?;
         Ok(RestartInfo {
             restart_enabled: data.restart_enabled.unwrap_or(false),
             restartable_stages: data.restartable_stages.unwrap_or_default(),
@@ -1756,7 +1789,7 @@ impl JenkinsClient {
         .manual_redirects();
         let resp = self.http.post(&req, WriteKind::Idempotent).await?;
         if resp.status().is_redirection() {
-            return Err(login_redirect_error(ctx));
+            return Err(self.http.login_redirect_error(ctx));
         }
         if resp.status() == StatusCode::NOT_FOUND {
             return Err(CliError::new(
@@ -1768,7 +1801,10 @@ impl JenkinsClient {
                 "Validation needs the Pipeline: Declarative plugin (pipeline-model-definition); ask a Jenkins admin to install it.",
             ));
         }
-        let v: serde_json::Value = read_json(self.http.expect_ok(resp, ctx).await?, ctx).await?;
+        let v: serde_json::Value = self
+            .http
+            .read_json_checked(self.http.expect_ok(resp, ctx).await?, ctx)
+            .await?;
         if v.get("status").and_then(|s| s.as_str()) == Some("ok")
             && let Some(data) = v.get("data")
         {
@@ -1861,7 +1897,7 @@ impl JenkinsClient {
                 .and_then(Result::ok)
                 .unwrap_or_default();
             if is_html_body(&ct, &body) {
-                return Err(login_redirect_error("trigger build"));
+                return Err(self.http.login_redirect_error("trigger build"));
             }
         }
         let item = match &queue_url {
@@ -1881,8 +1917,11 @@ impl JenkinsClient {
         })
     }
 
-    pub fn resolve_api_token(&self) -> Result<String, CliError> {
-        self.http.api_token()
+    pub fn resolve_api_token(&self) -> Result<Option<String>, CliError> {
+        if self.http.is_anonymous() {
+            return Ok(None);
+        }
+        self.http.api_token().map(Some)
     }
 
     async fn resolve_queue_time_ms(
@@ -2021,7 +2060,7 @@ impl JenkinsClient {
             if !status.is_success() {
                 return Ok(None);
             }
-            read_json(resp, ctx).await.map(Some)
+            self.http.read_json_checked(resp, ctx).await.map(Some)
         }
         .await;
         match res {

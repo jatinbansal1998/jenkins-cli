@@ -19,6 +19,7 @@ pub async fn run(ctx: &Context) -> Result<(), CliError> {
     let env = JobCacheEnv {
         jenkins_url: payload.jenkins_url.clone(),
         jenkins_user: payload.jenkins_user.clone(),
+        anonymous: payload.anonymous,
         use_crumb: payload.use_crumb,
         folder_depth: payload.folder_depth.max(1.0) as u64,
         timeout_ms: payload.timeout_ms.map(|ms| ms as u64),
@@ -29,6 +30,7 @@ pub async fn run(ctx: &Context) -> Result<(), CliError> {
         base_url: env.jenkins_url.clone(),
         user: env.jenkins_user.clone(),
         token: Box::new(move || Ok(token.clone())),
+        anonymous: env.anonymous,
         timeout_ms: env.timeout_ms,
         transport_retries: env.transport_retries,
         use_crumb: env.use_crumb,

@@ -48,6 +48,8 @@ pub struct HttpOptions {
     pub base_url: String,
     pub user: String,
     pub token: TokenSource,
+    /// When true, requests omit the `Authorization` header and skip token lookup.
+    pub anonymous: bool,
     pub timeout_ms: Option<u64>,
     pub transport_retries: Option<u64>,
     pub use_crumb: bool,
@@ -130,6 +132,7 @@ pub struct Http {
     user: String,
     token_source: TokenSource,
     token: Mutex<Option<String>>,
+    anonymous: bool,
     timeout: Duration,
     transport_retries: u32,
     use_crumb: bool,
@@ -218,6 +221,7 @@ impl Http {
             user: options.user,
             token_source: options.token,
             token: Mutex::new(None),
+            anonymous: options.anonymous,
             timeout: Duration::from_millis(options.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS)),
             transport_retries: options
                 .transport_retries
@@ -259,6 +263,10 @@ impl Http {
         &self.base_url
     }
 
+    pub fn is_anonymous(&self) -> bool {
+        self.anonymous
+    }
+
     pub fn default_retries(&self) -> u32 {
         self.transport_retries
     }
@@ -268,7 +276,9 @@ impl Http {
     }
 
     pub(crate) async fn prepare_post(&self) -> Result<(), CliError> {
-        self.api_token()?;
+        if !self.anonymous {
+            self.api_token()?;
+        }
         if self.use_crumb {
             self.crumb().await?;
         }
@@ -276,6 +286,9 @@ impl Http {
     }
 
     pub fn api_token(&self) -> Result<String, CliError> {
+        if self.anonymous {
+            return Ok(String::new());
+        }
         let mut cached = lock_mutex(&self.token);
         if let Some(token) = cached.as_ref() {
             return Ok(token.clone());
@@ -288,18 +301,24 @@ impl Http {
         Ok(token)
     }
 
-    pub(crate) fn authorization(&self) -> Result<String, CliError> {
-        Ok(format!(
+    pub(crate) fn authorization(&self) -> Result<Option<String>, CliError> {
+        if self.anonymous {
+            return Ok(None);
+        }
+        Ok(Some(format!(
             "Basic {}",
             basic_credentials(&self.user, &self.api_token()?)
-        ))
+        )))
     }
 
     pub(crate) fn auth_headers(
         &self,
         accept: Option<&str>,
     ) -> Result<Vec<(String, String)>, CliError> {
-        let mut headers = vec![("Authorization".to_string(), self.authorization()?)];
+        let mut headers = Vec::new();
+        if let Some(auth) = self.authorization()? {
+            headers.push(("Authorization".to_string(), auth));
+        }
         if let Some(accept) = accept {
             headers.push(("Accept".to_string(), accept.to_string()));
         }
@@ -402,7 +421,34 @@ impl Http {
         let response = self
             .expect_ok(self.get(url, context).await?, context)
             .await?;
-        read_json(response, context).await
+        self.read_json_checked(response, context).await
+    }
+
+    pub(crate) async fn read_json_checked<T: DeserializeOwned>(
+        &self,
+        response: Response,
+        context: &str,
+    ) -> Result<T, CliError> {
+        let content_type = content_type_lower(response.headers());
+        let bytes = response.bytes().await.map_err(|e| {
+            invalid_json_error(context)
+                .caused_by_detail(format!("reqwest::Error: {}", error_chain(&e)))
+        })?;
+        serde_json::from_slice(&bytes).map_err(|e| {
+            let text = String::from_utf8_lossy(&bytes);
+            if is_html_body(&content_type, &text) && is_login_redirect_html(&text) {
+                return self.login_redirect_error(context);
+            }
+            invalid_json_error(context).caused_by_detail(format!("serde_json::Error: {e}"))
+        })
+    }
+
+    pub(crate) fn login_redirect_error(&self, context: &str) -> CliError {
+        if self.anonymous {
+            anonymous_login_redirect_error(context)
+        } else {
+            login_redirect_error(context)
+        }
     }
 
     pub(crate) async fn try_get_json_once<T: DeserializeOwned>(
@@ -423,10 +469,10 @@ impl Http {
         context: &str,
     ) -> Result<Response, CliError> {
         if response.status().is_redirection() {
-            return Err(login_redirect_error(context));
+            return Err(self.login_redirect_error(context));
         }
         if is_login_or_foreign_url(response.url(), &self.base_url) {
-            return Err(login_redirect_error(context));
+            return Err(self.login_redirect_error(context));
         }
         if !response.status().is_success() {
             return Err(self.http_error(response, context).await);
@@ -441,10 +487,10 @@ impl Http {
     ) -> Result<Response, CliError> {
         if response.status().is_redirection() {
             let Some(loc) = header_text(response.headers(), "location") else {
-                return Err(login_redirect_error(context));
+                return Err(self.login_redirect_error(context));
             };
             if is_login_or_foreign_redirect(&loc, response.url().as_str(), &self.base_url) {
-                return Err(login_redirect_error(context));
+                return Err(self.login_redirect_error(context));
             }
             return Ok(response);
         }
@@ -651,7 +697,11 @@ impl Http {
     pub async fn http_error(&self, response: Response, context: &str) -> CliError {
         let status = response.status().as_u16();
         let detail = read_error_detail_until(response, None).await;
-        http_status_error(status, context, detail.as_deref())
+        let mut error = http_status_error(status, context, detail.as_deref());
+        if self.anonymous && matches!(status, 401 | 403) {
+            error.hints = anonymous_auth_hints();
+        }
+        error
     }
 
     fn log_request(
@@ -788,6 +838,13 @@ pub fn timeout_hints(base_url: &str) -> Vec<String> {
     ]
 }
 
+pub fn anonymous_auth_hints() -> Vec<String> {
+    vec![
+        "This Jenkins controller requires authentication for anonymous requests.".to_string(),
+        "Log in with `jenkins-cli auth login`, select a profile with --profile, or pass --url, --user, and --token together.".to_string(),
+    ]
+}
+
 pub fn login_redirect_error(context: &str) -> CliError {
     CliError::new(
         ErrorCode::JenkinsLoginRedirect,
@@ -796,6 +853,29 @@ pub fn login_redirect_error(context: &str) -> CliError {
         ),
         "Jenkins or a proxy in front of it probably sent the request to a login page. Check credentials with `auth status`.",
     )
+}
+
+fn anonymous_login_redirect_error(context: &str) -> CliError {
+    CliError::new(
+        ErrorCode::JenkinsLoginRedirect,
+        format!(
+            "The Jenkins API request was redirected to another page while trying to {context}."
+        ),
+        [
+            "This Jenkins controller redirected the anonymous request to a login page.",
+            "Log in with `jenkins-cli auth login`, select a profile with --profile, or pass --url, --user, and --token together.",
+        ],
+    )
+}
+
+/// Detects Jenkins' HTML meta-refresh / script login bounce (e.g.
+/// `/securityRealm/commenceLogin`) if a proxy serves it with HTTP 200.
+pub fn is_login_redirect_html(body: &str) -> bool {
+    let lower = body.to_ascii_lowercase();
+    lower.contains("/securityrealm/commencelogin")
+        || lower.contains("/j_spring_security_check")
+        || lower.contains("action=\"j_security_check\"")
+        || lower.contains("action='j_security_check'")
 }
 
 pub fn is_gateway_error(status: u16) -> bool {

@@ -353,6 +353,7 @@ pub async fn probe_jenkins_identity(
         base_url: controller.to_string(),
         user: username.unwrap_or_default().to_string(),
         token: Box::new(|| Ok(String::new())),
+        anonymous: username.is_none() || token.is_none(),
         timeout_ms: Some(AUTH_PROBE_TIMEOUT_MS),
         transport_retries: Some(0),
         use_crumb: false,

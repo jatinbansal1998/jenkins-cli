@@ -11,7 +11,8 @@ use serde::Serialize;
 
 use super::changes::{JsonPagination, parse_limit, render_changes};
 use super::{
-    build_selector, check_job_exclusivity, dispatch_job_menu_action, job_query, open_session,
+    build_selector, check_job_exclusivity, dispatch_job_menu_action, job_query,
+    open_session_with_target,
 };
 use crate::cli::args::GlobalArgs;
 use crate::cli::commands::StatusArgs;
@@ -61,7 +62,15 @@ pub async fn run(
     args: &StatusArgs,
     limit_passed: bool,
 ) -> Result<u8, CliError> {
-    let session = &open_session(ctx, global, "status")?;
+    let session = &open_session_with_target(
+        ctx,
+        global,
+        "status",
+        &[
+            (UrlFlag::BuildUrl, args.build_url.build_url.as_deref()),
+            (UrlFlag::JobUrl, args.job.job_url.as_deref()),
+        ],
+    )?;
     let filter = args.filter.filter();
     let wants_changes = args.changes || args.paths || !filter.is_empty();
     if limit_passed && !wants_changes {

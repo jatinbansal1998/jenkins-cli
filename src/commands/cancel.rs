@@ -8,7 +8,7 @@ use serde::Serialize;
 
 use super::queue::running_build_label;
 use super::wait::{WaitOptions, wait_for_build};
-use super::{build_selector, check_job_exclusivity, job_query, open_session};
+use super::{build_selector, check_job_exclusivity, job_query, open_session_with_target};
 use crate::cli::args::GlobalArgs;
 use crate::cli::commands::CancelArgs;
 use crate::config::resolve::assert_protected_mutation_allowed;
@@ -22,7 +22,9 @@ use crate::jenkins::urls::{
 use crate::output::{emit_json_success, print_error, print_hint, print_ok};
 use crate::prompts::{self, PromptOption, operation_cancelled};
 use crate::session::{OutputMode, Session};
-use crate::targets::{ResolvedTarget, SelectorArgs, resolve_build_selector, resolve_job_target};
+use crate::targets::{
+    ResolvedTarget, SelectorArgs, UrlFlag, resolve_build_selector, resolve_job_target,
+};
 use crate::watch::find_queue_item_for_job;
 use crate::watch::follow::FollowTarget;
 
@@ -90,7 +92,16 @@ struct CancelAllReceipt {
 }
 
 pub async fn run(ctx: &Context, global: &GlobalArgs, args: &CancelArgs) -> Result<(), CliError> {
-    let session = open_session(ctx, global, "cancel")?;
+    let session = open_session_with_target(
+        ctx,
+        global,
+        "cancel",
+        &[
+            (UrlFlag::BuildUrl, args.build_url.build_url.as_deref()),
+            (UrlFlag::JobUrl, args.job.job_url.as_deref()),
+            (UrlFlag::QueueUrl, args.queue_url.queue_url.as_deref()),
+        ],
+    )?;
     run_with(ctx, &session, args).await
 }
 

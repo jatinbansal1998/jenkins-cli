@@ -44,6 +44,37 @@ pub fn job_url_from_build_url(build_url: Option<&str>) -> Option<String> {
     (!job_path.is_empty()).then(|| normalize_job_url(&format!("{}{job_path}", origin(&parsed))))
 }
 
+/// Infers a Jenkins controller base URL (scheme, host, port, and any context
+/// prefix before `/job/`, `/queue/`, or `/view/.../job/`) from a direct job,
+/// build, or queue URL. Rejects non-HTTP(S) URLs and URLs carrying embedded
+/// credentials, query parameters, or fragments.
+pub fn infer_controller_base_url(target_url: &str) -> Option<String> {
+    let parsed = url::Url::parse(target_url.trim()).ok()?;
+    let has_query = parsed.query().is_some_and(|q| !q.is_empty());
+    let has_fragment = parsed.fragment().is_some_and(|f| !f.is_empty());
+    if !matches!(parsed.scheme(), "http" | "https")
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || has_query
+        || has_fragment
+    {
+        return None;
+    }
+    let path = parsed.path();
+    let view_job_boundary = path
+        .find("/view/")
+        .filter(|&idx| path.get(idx..).is_some_and(|rest| rest.contains("/job/")));
+    let boundary = [path.find("/job/"), path.find("/queue/"), view_job_boundary]
+        .into_iter()
+        .flatten()
+        .min();
+    let prefix = boundary
+        .and_then(|idx| path.get(..idx))
+        .unwrap_or("")
+        .trim_end_matches('/');
+    Some(format!("{}{prefix}", origin(&parsed)))
+}
+
 pub(crate) fn origin(url: &url::Url) -> String {
     url.origin().ascii_serialization()
 }
@@ -149,6 +180,46 @@ mod tests {
             Some("https://ci:8443/job/a")
         );
         assert_eq!(job_url_from_build_url(Some("https://ci/12")), None);
+    }
+
+    #[test]
+    fn controller_base_url_is_inferred_from_target_urls() {
+        assert_eq!(
+            infer_controller_base_url("https://jenkins.opensearch.org/job/gradle-check/91389/")
+                .as_deref(),
+            Some("https://jenkins.opensearch.org")
+        );
+        assert_eq!(
+            infer_controller_base_url("https://ci.example.com/jenkins/job/team/job/api/42/")
+                .as_deref(),
+            Some("https://ci.example.com/jenkins")
+        );
+        assert_eq!(
+            infer_controller_base_url("https://ci.example.com/ci/sub/queue/item/9/").as_deref(),
+            Some("https://ci.example.com/ci/sub")
+        );
+        assert_eq!(
+            infer_controller_base_url("https://ci.example.com/jenkins/view/All/job/api/42/")
+                .as_deref(),
+            Some("https://ci.example.com/jenkins")
+        );
+        assert_eq!(
+            infer_controller_base_url("https://ci.example.com:8443/job/api/").as_deref(),
+            Some("https://ci.example.com:8443")
+        );
+        assert_eq!(
+            infer_controller_base_url("https://ci.example.com/other/path").as_deref(),
+            Some("https://ci.example.com")
+        );
+        for bad in [
+            "not-a-url",
+            "ftp://ci.example.com/job/api/1/",
+            "https://user:pass@ci.example.com/job/api/1/",
+            "https://ci.example.com/job/api/1/?x=1",
+            "https://ci.example.com/job/api/1/#frag",
+        ] {
+            assert_eq!(infer_controller_base_url(bad), None, "{bad}");
+        }
     }
 
     #[test]

@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde::Serialize;
 
-use super::{build_selector, open_session};
+use super::{build_selector, open_session_with_target};
 use crate::cli::args::GlobalArgs;
 use crate::cli::commands::TestsArgs;
 use crate::context::Context;
@@ -18,7 +18,7 @@ use crate::jenkins::models::{
 };
 use crate::output::{emit_json_success, write_stdout};
 use crate::session::{OutputMode, Session};
-use crate::targets::{ResolvedTarget, resolve_build_selector};
+use crate::targets::{ResolvedTarget, UrlFlag, resolve_build_selector};
 
 const PREVIOUS_BUILD_SCAN_LIMIT: u64 = 20;
 const PREVIOUS_BUILD_MAX_PAGES: u64 = 12;
@@ -94,7 +94,15 @@ struct JsonTests {
 }
 
 pub async fn run(ctx: &Context, global: &GlobalArgs, args: &TestsArgs) -> Result<(), CliError> {
-    let session = open_session(ctx, global, "tests")?;
+    let session = open_session_with_target(
+        ctx,
+        global,
+        "tests",
+        &[
+            (UrlFlag::BuildUrl, args.build_url.build_url.as_deref()),
+            (UrlFlag::JobUrl, args.job.job_url.as_deref()),
+        ],
+    )?;
     let slowest_limit = parse_slowest(args.slowest)?;
     let selector = build_selector(
         &args.job,

@@ -3,7 +3,7 @@
 
 use serde::Serialize;
 
-use super::{build_selector, open_session};
+use super::{build_selector, open_session_with_target};
 use crate::cli::args::GlobalArgs;
 use crate::cli::commands::OpenArgs;
 use crate::context::Context;
@@ -13,7 +13,7 @@ use crate::jenkins::urls::canonical_job_url;
 use crate::output::{emit_json_success, print_hint, print_line, print_ok};
 use crate::process::open_in_browser;
 use crate::session::{OutputMode, Session};
-use crate::targets::{ResolvedTarget, resolve_build_selector};
+use crate::targets::{ResolvedTarget, UrlFlag, resolve_build_selector};
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -23,7 +23,15 @@ struct OpenReceipt {
 }
 
 pub async fn run(ctx: &Context, global: &GlobalArgs, args: &OpenArgs) -> Result<(), CliError> {
-    let session = open_session(ctx, global, "open")?;
+    let session = open_session_with_target(
+        ctx,
+        global,
+        "open",
+        &[
+            (UrlFlag::BuildUrl, args.build_url.build_url.as_deref()),
+            (UrlFlag::JobUrl, args.job.job_url.as_deref()),
+        ],
+    )?;
     if args.logs && args.tests {
         return Err(CliError::usage(
             "Use either --logs or --tests, not both.",
