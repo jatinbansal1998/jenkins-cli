@@ -18,16 +18,18 @@ or `brew install jatinbansal1998/tap/jenkins-cli`.
   `{ok, command, data}` or `{ok: false, error: {code, message, hints, details?}}`.
   Follow `error.hints` before trying anything else.
 - Credentials: for public/unauthenticated controllers, skip `auth status` and
-  run read-only commands directly with `--url <base>` or a `--build-url`,
-  `--job-url`, or `--queue-url` (a matching saved profile is selected
-  automatically; unmatched URLs run anonymously without sending other
-  profiles' credentials). For authenticated controllers, writes, or if an
-  anonymous read fails with `JENKINS_AUTH_ERROR` / `JENKINS_LOGIN_REDIRECT`,
-  run `jenkins-cli auth status --json` and ask the user to run
+  run read-only commands directly with a positional Jenkins build, job, or
+  queue URL (`jenkins-cli wait <url> --json`, `jenkins-cli logs <url> --failed`)
+  or `--url <base>` (a matching saved profile is selected automatically;
+  unmatched URLs run anonymously without sending other profiles' credentials).
+  For authenticated controllers, writes, or if an anonymous read fails with
+  `JENKINS_AUTH_ERROR` / `JENKINS_LOGIN_REDIRECT`, run
+  `jenkins-cli auth status --json` and ask the user to run
   `jenkins-cli auth login` on `CREDENTIALS_MISSING`. Never put a token on the
   command line.
-- Use the exact job name from `list --search <text> --json` or a `--job-url`.
-  `JOB_AMBIGUOUS` lists the candidates in `error.details.candidates`.
+- Pass a Jenkins job/build/queue URL directly as the positional target, or use
+  the exact job name from `list --search <text> --json`. `JOB_AMBIGUOUS` lists
+  the candidates in `error.details.candidates`.
 - Writes (`build`, `cancel`, `annotate`, `replay`, `input approve`,
   `job config --apply`, `job create`) change the controller. Do them only when
   the user asked. If a build trigger fails with a timeout, check `status`
@@ -39,6 +41,10 @@ or `brew install jatinbansal1998/tap/jenkins-cli`.
 ## Recipes
 
 ```bash
+# Inspect or wait on any build, job, or queue URL directly (auto-detects kind + profile/anonymous)
+jenkins-cli wait https://jenkins.example.com/job/api/42/ --json
+jenkins-cli logs https://jenkins.example.com/job/api/42/ --failed --plain --max-bytes 64KB
+
 # What ran, did it pass, which stage failed, which commits shipped
 jenkins-cli history --job api --limit 10 --json
 

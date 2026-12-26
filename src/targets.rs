@@ -5,7 +5,9 @@ use crate::flows::job_picker::{JobPickerResult, pick_jobs};
 use crate::git::GitContext;
 use crate::jenkins::models::{BuildPermalink, JenkinsJob};
 use crate::jenkins::urls::{
-    infer_controller_base_url, normalize_job_url, normalize_optional_job_url,
+    JenkinsUrlKind, classify_jenkins_url, infer_controller_base_url, job_url_from_build_url,
+    looks_like_http_url, normalize_job_url, normalize_optional_job_url,
+    strip_view_prefix_before_job,
 };
 use crate::jobs::fuzzy::{job_display_name, resolve_job_match};
 use crate::jobs::infer::{AutoSelect, auto_select_non_interactive, rank_for_git};
@@ -72,7 +74,11 @@ pub fn normalize_controller_target_url(
     let controller =
         url::Url::parse(controller_url).map_err(|_| invalid("Provide a full Jenkins URL."))?;
     let controller_path = controller.path().trim_end_matches('/');
-    let target_path = target.path().trim_end_matches('/').to_string();
+    let raw_target_path = target.path().trim_end_matches('/');
+    let target_path = match flag {
+        UrlFlag::JobUrl | UrlFlag::BuildUrl => strip_view_prefix_before_job(raw_target_path),
+        _ => raw_target_path.to_string(),
+    };
     let inside = target.origin() == controller.origin()
         && (controller_path.is_empty()
             || target_path == controller_path
@@ -264,7 +270,7 @@ async fn resolve_job_targets_inner(
 fn missing_job_error() -> CliError {
     CliError::usage(
         "Missing required --job.",
-        vec!["Pass --job <name> or use --job-url <url>.".to_string()],
+        vec!["Pass `--job <name>` or a Jenkins job URL.".to_string()],
     )
 }
 
@@ -439,6 +445,219 @@ pub enum ResolvedTarget {
     Job(JobTarget),
 }
 
+/// Which Jenkins resource URL kinds a command accepts as a positional target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TargetPolicy {
+    /// Only job URLs (`history`, `job params`, `job config`).
+    JobOnly,
+    /// Job or build URLs (`status`, `tests`, `artifacts`, `open`, `replay`, `input`, `annotate`, `build`).
+    BuildOrJob,
+    /// Job, build, or queue item URLs (`wait`, `logs`, `cancel`).
+    Any,
+}
+
+/// Raw target arguments from CLI flags and the optional positional `[job-name]`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RawTargetArgs<'a> {
+    pub positional: Option<&'a str>,
+    pub job: Option<&'a str>,
+    pub job_url: Option<&'a str>,
+    pub build: Option<&'a str>,
+    pub build_url: Option<&'a str>,
+    pub queue_url: Option<&'a str>,
+}
+
+/// Target arguments after classifying any positional HTTP(S) Jenkins resource URL.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ResolvedTargetArgs {
+    pub job: Option<String>,
+    pub job_url: Option<String>,
+    pub build_url: Option<String>,
+    pub queue_url: Option<String>,
+}
+
+impl ResolvedTargetArgs {
+    /// First non-empty target URL for inferring or matching a controller profile.
+    pub fn session_target(&self) -> Option<(UrlFlag, String)> {
+        [
+            (UrlFlag::BuildUrl, self.build_url.as_deref()),
+            (UrlFlag::JobUrl, self.job_url.as_deref()),
+            (UrlFlag::QueueUrl, self.queue_url.as_deref()),
+        ]
+        .into_iter()
+        .find_map(|(flag, raw)| {
+            let trimmed = raw?.trim();
+            (!trimmed.is_empty()).then(|| (flag, trimmed.to_string()))
+        })
+    }
+
+    /// Converts these resolved target arguments into a [`SelectorArgs`].
+    pub fn into_selector(self, build: Option<&str>) -> Result<SelectorArgs, CliError> {
+        Ok(SelectorArgs {
+            job: self.job,
+            job_url: self.job_url,
+            build: parse_build_selection(build)?,
+            build_url: self.build_url,
+            queue_url: self.queue_url,
+            ..SelectorArgs::default()
+        })
+    }
+}
+
+/// Resolves the positional `[job-name]` together with explicit selector flags.
+///
+/// When `raw.positional` starts with `http://` or `https://`, it is classified
+/// as a job, build, or queue URL and rejected if malformed, combined with any
+/// explicit target flag, or disallowed by `policy`. Otherwise `[job-name]` and
+/// `--job` are reconciled as fuzzy job names.
+pub fn resolve_target_args(
+    raw: RawTargetArgs<'_>,
+    policy: TargetPolicy,
+) -> Result<ResolvedTargetArgs, CliError> {
+    let trimmed_positional = raw.positional.map(str::trim).filter(|s| !s.is_empty());
+    if let Some(pos_url) = trimmed_positional.filter(|s| looks_like_http_url(s)) {
+        let Some(kind) = classify_jenkins_url(pos_url) else {
+            return Err(CliError::new(
+                ErrorCode::InvalidBuildSelector,
+                "Invalid Jenkins target URL.",
+                vec![
+                    "Pass a Jenkins job URL (.../job/<name>/), build URL (.../job/<name>/<number>/), or queue item URL (.../queue/item/<id>/), without credentials, query parameters, or fragments."
+                        .to_string(),
+                ],
+            ));
+        };
+
+        let has_job = raw.job.is_some();
+        let has_job_url = raw.job_url.is_some();
+        let has_build = raw.build.is_some();
+        let has_build_url = raw.build_url.is_some();
+        let has_queue_url = raw.queue_url.is_some();
+
+        match kind {
+            JenkinsUrlKind::Job => {
+                if has_job {
+                    return Err(invalid_selector(
+                        "Cannot combine a positional URL with --job.",
+                    ));
+                }
+                if has_job_url {
+                    return Err(invalid_selector(
+                        "Do not combine a positional URL with --job-url.",
+                    ));
+                }
+                if has_build_url {
+                    return Err(invalid_selector(
+                        "Do not combine a positional URL with --build-url.",
+                    ));
+                }
+                if has_queue_url {
+                    return Err(invalid_selector(
+                        "Do not combine a positional URL with --queue-url.",
+                    ));
+                }
+                return Ok(ResolvedTargetArgs {
+                    job_url: Some(pos_url.to_string()),
+                    ..ResolvedTargetArgs::default()
+                });
+            }
+            JenkinsUrlKind::Build => {
+                if has_queue_url {
+                    return Err(invalid_selector(
+                        "Do not combine a positional URL with --queue-url.",
+                    ));
+                }
+                if has_build_url {
+                    return Err(invalid_selector(
+                        "Do not combine a positional URL with --build-url.",
+                    ));
+                }
+                if has_job {
+                    return Err(invalid_selector(
+                        "Cannot combine a positional URL with --job.",
+                    ));
+                }
+                if has_job_url {
+                    return Err(invalid_selector(
+                        "Do not combine a positional URL with --job-url.",
+                    ));
+                }
+                if has_build {
+                    return Err(invalid_selector("Cannot combine a build URL with --build."));
+                }
+                if policy == TargetPolicy::JobOnly {
+                    let mut hints = vec![
+                        "Pass a Jenkins job URL (for example, https://jenkins.example.com/job/api/) or a job name."
+                            .to_string(),
+                    ];
+                    if let Some(job_url) = job_url_from_build_url(Some(pos_url)) {
+                        hints.insert(0, format!("Use the job URL instead: {job_url}/"));
+                    }
+                    return Err(CliError::new(
+                        ErrorCode::InvalidBuildSelector,
+                        "Build URLs are not supported by this command.",
+                        hints,
+                    ));
+                }
+                return Ok(ResolvedTargetArgs {
+                    build_url: Some(pos_url.to_string()),
+                    ..ResolvedTargetArgs::default()
+                });
+            }
+            JenkinsUrlKind::Queue => {
+                if has_build_url {
+                    return Err(invalid_selector(
+                        "Do not combine a positional URL with --build-url.",
+                    ));
+                }
+                if has_queue_url {
+                    return Err(invalid_selector(
+                        "Do not combine a positional URL with --queue-url.",
+                    ));
+                }
+                if has_job {
+                    return Err(invalid_selector(
+                        "Cannot combine a positional URL with --job.",
+                    ));
+                }
+                if has_job_url {
+                    return Err(invalid_selector(
+                        "Do not combine a positional URL with --job-url.",
+                    ));
+                }
+                if has_build {
+                    return Err(invalid_selector("Cannot combine a queue URL with --build."));
+                }
+                if policy != TargetPolicy::Any {
+                    return Err(invalid_selector(
+                        "Queue item URLs are not supported by this command.",
+                    ));
+                }
+                return Ok(ResolvedTargetArgs {
+                    queue_url: Some(pos_url.to_string()),
+                    ..ResolvedTargetArgs::default()
+                });
+            }
+        }
+    }
+
+    let positional = raw.positional.filter(|name| !name.is_empty());
+    let option = raw.job.filter(|name| !name.is_empty());
+    if let (Some(positional), Some(option)) = (positional, option)
+        && positional != option
+    {
+        return Err(CliError::usage(
+            format!("Positional job \"{positional}\" conflicts with --job \"{option}\"."),
+            vec!["Pass the job once, or use the same value for both forms.".to_string()],
+        ));
+    }
+    Ok(ResolvedTargetArgs {
+        job: positional.or(option).map(str::to_string),
+        job_url: raw.job_url.map(str::to_string),
+        build_url: raw.build_url.map(str::to_string),
+        queue_url: raw.queue_url.map(str::to_string),
+    })
+}
+
 /// The selector flags a command accepts.
 #[derive(Debug, Clone, Default)]
 pub struct SelectorArgs {
@@ -498,7 +717,7 @@ fn validate_selector_combinations(
         ),
         (
             has_build && has_job == has_job_url && !allow_inferred_job,
-            "--build requires exactly one job selector: --job or --job-url.",
+            "--build requires a job selector: pass a job name, --job, or a Jenkins job URL.",
         ),
         (
             has_queue_url && !args.allow_queue,
@@ -658,6 +877,24 @@ mod tests {
             .unwrap(),
             "https://jenkins.example.com/ci/job/app"
         );
+        assert_eq!(
+            normalize_controller_target_url(
+                "https://jenkins.example.com/ci/view/All/job/app/",
+                CONTROLLER,
+                UrlFlag::JobUrl
+            )
+            .unwrap(),
+            "https://jenkins.example.com/ci/job/app"
+        );
+        assert_eq!(
+            normalize_controller_target_url(
+                "https://jenkins.example.com/ci/view/All/job/app/42/",
+                CONTROLLER,
+                UrlFlag::BuildUrl
+            )
+            .unwrap(),
+            "https://jenkins.example.com/ci/job/app/42"
+        );
         let other = normalize_controller_target_url(
             "https://jenkins.example.com/cid/job/app/",
             CONTROLLER,
@@ -744,8 +981,250 @@ mod tests {
             validate_selector_combinations(&bare_build, false)
                 .unwrap_err()
                 .message,
-            "--build requires exactly one job selector: --job or --job-url."
+            "--build requires a job selector: pass a job name, --job, or a Jenkins job URL."
         );
         assert!(validate_selector_combinations(&bare_build, true).is_ok());
+    }
+
+    #[test]
+    fn positional_urls_resolve_by_kind_and_reject_conflicts() {
+        // Build URL (including context prefix and numeric job name).
+        let build = resolve_target_args(
+            RawTargetArgs {
+                positional: Some("https://jenkins.example.com/ci/job/42/1/"),
+                ..RawTargetArgs::default()
+            },
+            TargetPolicy::BuildOrJob,
+        )
+        .unwrap();
+        assert_eq!(
+            build.build_url.as_deref(),
+            Some("https://jenkins.example.com/ci/job/42/1/")
+        );
+        assert_eq!(
+            build.session_target(),
+            Some((
+                UrlFlag::BuildUrl,
+                "https://jenkins.example.com/ci/job/42/1/".to_string()
+            ))
+        );
+
+        // Numeric job name is classified as a job URL, not a build URL.
+        let numeric_job = resolve_target_args(
+            RawTargetArgs {
+                positional: Some("https://jenkins.example.com/ci/job/42/"),
+                ..RawTargetArgs::default()
+            },
+            TargetPolicy::JobOnly,
+        )
+        .unwrap();
+        assert_eq!(
+            numeric_job.job_url.as_deref(),
+            Some("https://jenkins.example.com/ci/job/42/")
+        );
+        assert_eq!(numeric_job.build_url, None);
+
+        // Queue URL allowed under Any, rejected under BuildOrJob and JobOnly.
+        let queue = resolve_target_args(
+            RawTargetArgs {
+                positional: Some("https://jenkins.example.com/ci/queue/item/9/"),
+                ..RawTargetArgs::default()
+            },
+            TargetPolicy::Any,
+        )
+        .unwrap();
+        assert_eq!(
+            queue.queue_url.as_deref(),
+            Some("https://jenkins.example.com/ci/queue/item/9/")
+        );
+        for policy in [TargetPolicy::BuildOrJob, TargetPolicy::JobOnly] {
+            let err = resolve_target_args(
+                RawTargetArgs {
+                    positional: Some("https://jenkins.example.com/ci/queue/item/9/"),
+                    ..RawTargetArgs::default()
+                },
+                policy,
+            )
+            .unwrap_err();
+            assert_eq!(err.code, ErrorCode::InvalidBuildSelector);
+            assert_eq!(
+                err.message,
+                "Queue item URLs are not supported by this command."
+            );
+        }
+
+        // Build URL rejected under JobOnly with a job URL hint.
+        let build_on_job_only = resolve_target_args(
+            RawTargetArgs {
+                positional: Some("https://jenkins.example.com/ci/job/api/42/"),
+                ..RawTargetArgs::default()
+            },
+            TargetPolicy::JobOnly,
+        )
+        .unwrap_err();
+        assert_eq!(build_on_job_only.code, ErrorCode::InvalidBuildSelector);
+        assert_eq!(
+            build_on_job_only.message,
+            "Build URLs are not supported by this command."
+        );
+        assert!(
+            build_on_job_only
+                .hints
+                .iter()
+                .any(|h| h.contains("https://jenkins.example.com/ci/job/api/"))
+        );
+
+        // Malformed or non-resource HTTP(S) URLs fail with InvalidBuildSelector.
+        for bad in [
+            "https://jenkins.example.com/",
+            "https://jenkins.example.com/view/All/",
+            "https://jenkins.example.com/job/api/42/console",
+            "https://user:secret@jenkins.example.com/job/api/42/",
+            "http://not a url",
+        ] {
+            let err = resolve_target_args(
+                RawTargetArgs {
+                    positional: Some(bad),
+                    ..RawTargetArgs::default()
+                },
+                TargetPolicy::Any,
+            )
+            .unwrap_err();
+            assert_eq!(err.code, ErrorCode::InvalidBuildSelector, "{bad}");
+            assert!(!err.message.contains("secret"), "must not echo secrets");
+        }
+
+        // Combining positional URL with any explicit target flag fails with InvalidBuildSelector.
+        let conflict_cases: &[(RawTargetArgs<'_>, &str)] = &[
+            (
+                RawTargetArgs {
+                    positional: Some("https://ci/job/api/"),
+                    job: Some("api"),
+                    ..RawTargetArgs::default()
+                },
+                "Cannot combine a positional URL with --job.",
+            ),
+            (
+                RawTargetArgs {
+                    positional: Some("https://ci/job/api/"),
+                    job_url: Some("https://ci/job/other/"),
+                    ..RawTargetArgs::default()
+                },
+                "Do not combine a positional URL with --job-url.",
+            ),
+            (
+                RawTargetArgs {
+                    positional: Some("https://ci/job/api/"),
+                    build_url: Some("https://ci/job/other/1/"),
+                    ..RawTargetArgs::default()
+                },
+                "Do not combine a positional URL with --build-url.",
+            ),
+            (
+                RawTargetArgs {
+                    positional: Some("https://ci/job/api/"),
+                    queue_url: Some("https://ci/queue/item/9/"),
+                    ..RawTargetArgs::default()
+                },
+                "Do not combine a positional URL with --queue-url.",
+            ),
+            (
+                RawTargetArgs {
+                    positional: Some("https://ci/job/api/42/"),
+                    job: Some("api"),
+                    ..RawTargetArgs::default()
+                },
+                "Cannot combine a positional URL with --job.",
+            ),
+            (
+                RawTargetArgs {
+                    positional: Some("https://ci/job/api/42/"),
+                    build_url: Some("https://ci/job/other/1/"),
+                    ..RawTargetArgs::default()
+                },
+                "Do not combine a positional URL with --build-url.",
+            ),
+            (
+                RawTargetArgs {
+                    positional: Some("https://ci/job/api/42/"),
+                    queue_url: Some("https://ci/queue/item/9/"),
+                    ..RawTargetArgs::default()
+                },
+                "Do not combine a positional URL with --queue-url.",
+            ),
+            (
+                RawTargetArgs {
+                    positional: Some("https://ci/queue/item/9/"),
+                    job: Some("api"),
+                    ..RawTargetArgs::default()
+                },
+                "Cannot combine a positional URL with --job.",
+            ),
+            (
+                RawTargetArgs {
+                    positional: Some("https://ci/queue/item/9/"),
+                    queue_url: Some("https://ci/queue/item/10/"),
+                    ..RawTargetArgs::default()
+                },
+                "Do not combine a positional URL with --queue-url.",
+            ),
+            (
+                RawTargetArgs {
+                    positional: Some("https://ci/queue/item/9/"),
+                    build_url: Some("https://ci/job/api/42/"),
+                    ..RawTargetArgs::default()
+                },
+                "Do not combine a positional URL with --build-url.",
+            ),
+        ];
+        for (raw, expected) in conflict_cases {
+            let err = resolve_target_args(*raw, TargetPolicy::Any).unwrap_err();
+            assert_eq!(err.code, ErrorCode::InvalidBuildSelector);
+            assert_eq!(err.message, *expected);
+        }
+
+        // Positional job URL + `--build 5` is allowed; positional build/queue URL + `--build 5` fails.
+        let job_with_build = resolve_target_args(
+            RawTargetArgs {
+                positional: Some("https://ci/job/42/"),
+                ..RawTargetArgs::default()
+            },
+            TargetPolicy::BuildOrJob,
+        )
+        .unwrap()
+        .into_selector(Some("5"))
+        .unwrap();
+        assert!(validate_selector_combinations(&job_with_build, false).is_ok());
+
+        // Positional build/queue URL + `--build` is rejected immediately in resolve_target_args.
+        let build_with_build = resolve_target_args(
+            RawTargetArgs {
+                positional: Some("https://ci/job/42/1/"),
+                build: Some("5"),
+                ..RawTargetArgs::default()
+            },
+            TargetPolicy::BuildOrJob,
+        )
+        .unwrap_err();
+        assert_eq!(build_with_build.code, ErrorCode::InvalidBuildSelector);
+        assert_eq!(
+            build_with_build.message,
+            "Cannot combine a build URL with --build."
+        );
+
+        let queue_with_build = resolve_target_args(
+            RawTargetArgs {
+                positional: Some("https://ci/queue/item/9/"),
+                build: Some("5"),
+                ..RawTargetArgs::default()
+            },
+            TargetPolicy::Any,
+        )
+        .unwrap_err();
+        assert_eq!(queue_with_build.code, ErrorCode::InvalidBuildSelector);
+        assert_eq!(
+            queue_with_build.message,
+            "Cannot combine a queue URL with --build."
+        );
     }
 }

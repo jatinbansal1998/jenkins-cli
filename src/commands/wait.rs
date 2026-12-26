@@ -8,7 +8,7 @@ use serde::Serialize;
 
 use super::auth::shell_escape;
 use super::input::{JsonInputAction, json_input_action};
-use super::{build_selector, command_args, open_session_with_target};
+use super::{build_selector, command_args, open_session_for_target, resolve_command_target};
 use crate::cli::args::GlobalArgs;
 use crate::cli::commands::WaitArgs;
 use crate::context::Context;
@@ -25,7 +25,7 @@ use crate::jenkins::normalize::sanitize_input_text;
 use crate::jobs::state::{known_stage_total, record_known_stage_total};
 use crate::output::{emit_json_success, print_error, print_hint, print_ok};
 use crate::session::{OutputMode, Session};
-use crate::targets::{ResolvedTarget, SelectorArgs, UrlFlag, resolve_build_selector};
+use crate::targets::{ResolvedTarget, SelectorArgs, TargetPolicy, resolve_build_selector};
 use crate::util::parse_duration_ms;
 use crate::watch::follow::{BuildFollower, FollowEvent, FollowTarget};
 use crate::watch::output::{
@@ -102,20 +102,21 @@ struct WaitJson {
 
 pub async fn run(ctx: &Context, global: &GlobalArgs, args: &WaitArgs) -> Result<u8, CliError> {
     let started_at = Instant::now();
-    let session = open_session_with_target(
-        ctx,
-        global,
-        "wait",
-        &[
-            (UrlFlag::BuildUrl, args.build_url.build_url.as_deref()),
-            (UrlFlag::JobUrl, args.job.job_url.as_deref()),
-            (UrlFlag::QueueUrl, args.queue_url.queue_url.as_deref()),
-        ],
+    let target = resolve_command_target(
+        &args.job,
+        args.build.build.as_deref(),
+        args.build_url.build_url.as_deref(),
+        args.queue_url.queue_url.as_deref(),
+        TargetPolicy::Any,
     )?;
+    let session = open_session_for_target(ctx, global, "wait", &target)?;
+    let mut selector = target.into_selector(args.build.build.as_deref())?;
+    selector.allow_queue = true;
+    selector.allow_queue_with_job = true;
     let result = run_wait(
         ctx,
         &session,
-        &selector(args)?,
+        &selector,
         args.interval.interval.as_deref(),
         args.timeout.as_deref(),
         args.stop_on_input,
@@ -161,6 +162,7 @@ fn selector(args: &WaitArgs) -> Result<SelectorArgs, CliError> {
         args.build.build.as_deref(),
         args.build_url.build_url.as_deref(),
         args.queue_url.queue_url.as_deref(),
+        TargetPolicy::Any,
     )?;
     s.allow_queue = true;
     s.allow_queue_with_job = true;
@@ -528,13 +530,13 @@ fn pending_input_hint(build_url: &str, actions: &[PendingInputAction]) -> String
             };
             match only.parameters.as_deref() {
                 Some([]) => format!(
-                    "Build is paused at {desc}. Approve with: jenkins-cli input approve --build-url {quoted_url} --id {quoted_id} --yes"
+                    "Build is paused at {desc}. Approve with: jenkins-cli input approve {quoted_url} --id {quoted_id} --yes"
                 ),
                 Some(_) => format!(
-                    "Build is paused at {desc} (requires parameters). Approve in Jenkins or abort with: jenkins-cli input abort --build-url {quoted_url} --id {quoted_id} --yes"
+                    "Build is paused at {desc} (requires parameters). Approve in Jenkins or abort with: jenkins-cli input abort {quoted_url} --id {quoted_id} --yes"
                 ),
                 None => format!(
-                    "Build is paused at {desc} (parameter details unavailable). Approve in Jenkins or abort with: jenkins-cli input abort --build-url {quoted_url} --id {quoted_id} --yes"
+                    "Build is paused at {desc} (parameter details unavailable). Approve in Jenkins or abort with: jenkins-cli input abort {quoted_url} --id {quoted_id} --yes"
                 ),
             }
         }
@@ -545,12 +547,12 @@ fn pending_input_hint(build_url: &str, actions: &[PendingInputAction]) -> String
                 .collect::<Vec<_>>()
                 .join(", ");
             format!(
-                "Build is paused with {} pending inputs ({ids}). Inspect with: jenkins-cli input list --build-url {quoted_url}",
+                "Build is paused with {} pending inputs ({ids}). Inspect with: jenkins-cli input list {quoted_url}",
                 many.len()
             )
         }
         _ => format!(
-            "Build is paused waiting for Pipeline input. Inspect with: jenkins-cli input list --build-url {quoted_url}"
+            "Build is paused waiting for Pipeline input. Inspect with: jenkins-cli input list {quoted_url}"
         ),
     }
 }

@@ -4,7 +4,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::Serialize;
 
-use super::{build_selector, open_session_with_target, resolve_completed_build};
+use super::{open_session_for_target, resolve_command_target, resolve_completed_build};
 use crate::cli::args::GlobalArgs;
 use crate::cli::commands::ArtifactsArgs;
 use crate::context::Context;
@@ -14,7 +14,7 @@ use crate::jenkins::models::ArtifactEntry;
 use crate::output::{emit_json_success, print_hint, print_line, print_ok};
 use crate::prompts::{self, PromptOption, Text, operation_cancelled};
 use crate::session::{OutputMode, Session};
-use crate::targets::{UrlFlag, resolve_build_selector};
+use crate::targets::{TargetPolicy, resolve_build_selector};
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -55,15 +55,14 @@ struct JsonArtifactDownload {
 }
 
 pub async fn run(ctx: &Context, global: &GlobalArgs, args: &ArtifactsArgs) -> Result<(), CliError> {
-    let session = open_session_with_target(
-        ctx,
-        global,
-        "artifacts",
-        &[
-            (UrlFlag::BuildUrl, args.build_url.build_url.as_deref()),
-            (UrlFlag::JobUrl, args.job.job_url.as_deref()),
-        ],
+    let target_args = resolve_command_target(
+        &args.job,
+        args.build.build.as_deref(),
+        args.build_url.build_url.as_deref(),
+        None,
+        TargetPolicy::BuildOrJob,
     )?;
+    let session = open_session_for_target(ctx, global, "artifacts", &target_args)?;
     let requested: Vec<String> = args
         .artifact
         .iter()
@@ -81,12 +80,7 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &ArtifactsArgs) -> Re
         ));
     }
     let non_interactive = !session.interactive();
-    let selector = build_selector(
-        &args.job,
-        args.build.build.as_deref(),
-        args.build_url.build_url.as_deref(),
-        None,
-    )?;
+    let selector = target_args.into_selector(args.build.build.as_deref())?;
     let target = resolve_build_selector(&session, &selector, non_interactive).await?;
     let (build_url, label, _) =
         resolve_completed_build(&session, target, "Artifacts require a build or job target.")

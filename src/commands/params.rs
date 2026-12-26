@@ -1,6 +1,6 @@
 //! `params`: a job's parameter definitions.
 
-use super::{check_job_exclusivity, job_query, open_session_with_target};
+use super::{check_job_exclusivity, open_session_for_target, resolve_command_target};
 use crate::cli::args::GlobalArgs;
 use crate::cli::commands::ParamsArgs;
 use crate::context::Context;
@@ -9,25 +9,21 @@ use crate::format::{format_table, table_header};
 use crate::jenkins::models::JobParameterDefinition;
 use crate::output::{emit_json_success, print_line, print_ok};
 use crate::session::{OutputMode, Session};
-use crate::targets::{UrlFlag, resolve_job_target};
+use crate::targets::{TargetPolicy, resolve_job_target};
 
 pub async fn run(ctx: &Context, global: &GlobalArgs, args: &ParamsArgs) -> Result<(), CliError> {
-    let session = open_session_with_target(
-        ctx,
-        global,
-        "job params",
-        &[(UrlFlag::JobUrl, args.job.job_url.as_deref())],
-    )?;
+    let target = resolve_command_target(&args.job, None, None, None, TargetPolicy::JobOnly)?;
+    let session = open_session_for_target(ctx, global, "job params", &target)?;
     run_with(&session, args).await
 }
 
 pub async fn run_with(session: &Session, args: &ParamsArgs) -> Result<(), CliError> {
-    let job = job_query(&args.job)?;
-    check_job_exclusivity(job.as_deref(), args.job.job_url.as_deref())?;
+    let target_args = resolve_command_target(&args.job, None, None, None, TargetPolicy::JobOnly)?;
+    check_job_exclusivity(target_args.job.as_deref(), target_args.job_url.as_deref())?;
     let target = resolve_job_target(
         session,
-        job.as_deref(),
-        args.job.job_url.as_deref(),
+        target_args.job.as_deref(),
+        target_args.job_url.as_deref(),
         !session.interactive(),
     )
     .await?;

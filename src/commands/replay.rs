@@ -6,8 +6,8 @@ use serde::Serialize;
 use super::logs::{DEFAULT_LOG_POLL_MS, follow_build, wait_for_queued_build};
 use super::wait::{WaitOptions, wait_for_build};
 use super::{
-    LOCATE_TIMEOUT_MS, build_target_selector, locate_caused_build, open_session_with_target,
-    read_path_or_stdin,
+    LOCATE_TIMEOUT_MS, locate_caused_build, open_session_for_target, read_path_or_stdin,
+    resolve_command_target,
 };
 use crate::cli::args::GlobalArgs;
 use crate::cli::commands::ReplayArgs;
@@ -20,7 +20,7 @@ use crate::jenkins::models::{ReplayScripts, TriggerBuildResult};
 use crate::jobs::state::record_recent_job;
 use crate::output::{emit_json_success, print_ok, print_warning, write_stdout};
 use crate::session::{OutputMode, Session};
-use crate::targets::{ResolvedTarget, SelectorArgs, UrlFlag, resolve_build_selector};
+use crate::targets::{ResolvedTarget, SelectorArgs, TargetPolicy, resolve_build_selector};
 use crate::watch::follow::FollowTarget;
 
 struct ReplayTarget {
@@ -52,19 +52,15 @@ struct ReplayReceipt {
 }
 
 pub async fn run(ctx: &Context, global: &GlobalArgs, args: &ReplayArgs) -> Result<u8, CliError> {
-    let session = open_session_with_target(
-        ctx,
-        global,
-        "replay",
-        &[
-            (
-                UrlFlag::BuildUrl,
-                args.target.build_url.build_url.as_deref(),
-            ),
-            (UrlFlag::JobUrl, args.target.job.job_url.as_deref()),
-        ],
+    let target_args = resolve_command_target(
+        &args.target.job,
+        args.target.build.build.as_deref(),
+        args.target.build_url.build_url.as_deref(),
+        None,
+        TargetPolicy::BuildOrJob,
     )?;
-    let selector = build_target_selector(&args.target)?;
+    let session = open_session_for_target(ctx, global, "replay", &target_args)?;
+    let selector = target_args.into_selector(args.target.build.build.as_deref())?;
     let json = session.mode == OutputMode::Json;
     validate_options(args, &selector, json)?;
     let non_interactive = !session.interactive();
@@ -145,7 +141,7 @@ fn validate_options(
         ),
         (
             selector.build.is_none() && !has_build_url,
-            "Replay needs an exact build: pass --build <n|alias> with the job, or --build-url.",
+            "Replay needs an exact build: pass a Jenkins build URL, or --build <n|alias> with a job.",
         ),
     ];
     if let Some((_, msg)) = rules.iter().find(|(broken, _)| *broken) {
@@ -369,7 +365,7 @@ fn unknown_outcome_error(reason: &str, source: &ReplayTarget) -> CliError {
             source.job_label, source.build_number
         ),
         vec![format!(
-            "No replayed build appeared within {}s, but Jenkins may still start one. Check before replaying again: jenkins-cli history --job-url {}",
+            "No replayed build appeared within {}s, but Jenkins may still start one. Check before replaying again: jenkins-cli history {}",
             LOCATE_TIMEOUT_MS / 1000,
             source.job_url
         )],
@@ -396,7 +392,7 @@ fn print_replay_result(replay: &Replay) {
         print_ok(&format!("Build queued at {queue_url}."));
     } else {
         print_warning(&format!(
-            "Jenkins accepted the replay, but its build did not appear within {}s. Find it with: jenkins-cli history --job-url {}",
+            "Jenkins accepted the replay, but its build did not appear within {}s. Find it with: jenkins-cli history {}",
             LOCATE_TIMEOUT_MS / 1000,
             source.job_url
         ));
@@ -408,7 +404,7 @@ fn not_found_to_follow(source: &ReplayTarget) -> CliError {
         ErrorCode::NoActiveBuild,
         "The replayed build cannot be followed because it was not found.",
         vec![format!(
-            "Find it with: jenkins-cli history --job-url {}",
+            "Find it with: jenkins-cli history {}",
             source.job_url
         )],
     )

@@ -3,7 +3,7 @@
 
 use serde::Serialize;
 
-use super::{build_selector, open_session_with_target};
+use super::{open_session_for_target, resolve_command_target};
 use crate::cli::args::GlobalArgs;
 use crate::cli::commands::OpenArgs;
 use crate::context::Context;
@@ -13,7 +13,7 @@ use crate::jenkins::urls::canonical_job_url;
 use crate::output::{emit_json_success, print_hint, print_line, print_ok};
 use crate::process::open_in_browser;
 use crate::session::{OutputMode, Session};
-use crate::targets::{ResolvedTarget, UrlFlag, resolve_build_selector};
+use crate::targets::{ResolvedTarget, TargetPolicy, resolve_build_selector};
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -23,15 +23,14 @@ struct OpenReceipt {
 }
 
 pub async fn run(ctx: &Context, global: &GlobalArgs, args: &OpenArgs) -> Result<(), CliError> {
-    let session = open_session_with_target(
-        ctx,
-        global,
-        "open",
-        &[
-            (UrlFlag::BuildUrl, args.build_url.build_url.as_deref()),
-            (UrlFlag::JobUrl, args.job.job_url.as_deref()),
-        ],
+    let target_args = resolve_command_target(
+        &args.job,
+        args.build.build.as_deref(),
+        args.build_url.build_url.as_deref(),
+        None,
+        TargetPolicy::BuildOrJob,
     )?;
+    let session = open_session_for_target(ctx, global, "open", &target_args)?;
     if args.logs && args.tests {
         return Err(CliError::usage(
             "Use either --logs or --tests, not both.",
@@ -41,12 +40,7 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &OpenArgs) -> Result<
             ],
         ));
     }
-    let selector = build_selector(
-        &args.job,
-        args.build.build.as_deref(),
-        args.build_url.build_url.as_deref(),
-        None,
-    )?;
+    let selector = target_args.into_selector(args.build.build.as_deref())?;
     let url = resolve_open_url(&session, &selector, args.logs, args.tests).await?;
     if session.mode == OutputMode::Json {
         emit_json_success("open", &OpenReceipt { url, opened: false });

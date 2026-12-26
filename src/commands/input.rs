@@ -4,7 +4,7 @@
 
 use serde::Serialize;
 
-use super::{build_target_selector, open_session_with_target};
+use super::{open_session_for_target, resolve_command_target};
 use crate::cli::args::GlobalArgs;
 use crate::cli::commands::{BuildTargetArgs, InputCommand, InputMutationArgs};
 use crate::config::resolve::assert_protected_mutation_allowed;
@@ -20,7 +20,7 @@ use crate::jenkins::urls::{canonical_job_url, normalize_job_url};
 use crate::output::{emit_json_success, print_line, print_ok};
 use crate::prompts::{self, PromptOption, operation_cancelled};
 use crate::session::{OutputMode, Session};
-use crate::targets::{ResolvedTarget, SelectorArgs, UrlFlag, resolve_build_selector};
+use crate::targets::{ResolvedTarget, SelectorArgs, TargetPolicy, resolve_build_selector};
 
 struct InputBuild {
     job_url: String,
@@ -105,16 +105,15 @@ async fn run_list(
     global: &GlobalArgs,
     args: &BuildTargetArgs,
 ) -> Result<(), CliError> {
-    let session = open_session_with_target(
-        ctx,
-        global,
-        "input list",
-        &[
-            (UrlFlag::BuildUrl, args.build_url.build_url.as_deref()),
-            (UrlFlag::JobUrl, args.job.job_url.as_deref()),
-        ],
+    let target_args = resolve_command_target(
+        &args.job,
+        args.build.build.as_deref(),
+        args.build_url.build_url.as_deref(),
+        None,
+        TargetPolicy::BuildOrJob,
     )?;
-    let selector = build_target_selector(args)?;
+    let session = open_session_for_target(ctx, global, "input list", &target_args)?;
+    let selector = target_args.into_selector(args.build.build.as_deref())?;
     let target = resolve_input_build(&session, &selector, !session.interactive()).await?;
     let actions = session
         .client
@@ -141,19 +140,15 @@ async fn run_mutation(
     operation: InputOperation,
 ) -> Result<(), CliError> {
     let command = format!("input {}", verb(operation));
-    let session = open_session_with_target(
-        ctx,
-        global,
-        &command,
-        &[
-            (
-                UrlFlag::BuildUrl,
-                args.target.build_url.build_url.as_deref(),
-            ),
-            (UrlFlag::JobUrl, args.target.job.job_url.as_deref()),
-        ],
+    let target_args = resolve_command_target(
+        &args.target.job,
+        args.target.build.build.as_deref(),
+        args.target.build_url.build_url.as_deref(),
+        None,
+        TargetPolicy::BuildOrJob,
     )?;
-    let selector = build_target_selector(&args.target)?;
+    let session = open_session_for_target(ctx, global, &command, &target_args)?;
+    let selector = target_args.into_selector(args.target.build.build.as_deref())?;
     assert_protected_mutation_allowed(&session.env)?;
     let non_interactive = !session.interactive();
     if non_interactive && !args.yes {
@@ -414,7 +409,7 @@ async fn resolve_input_build(
             return Err(CliError::usage(
                 "Queue items cannot have pending inputs.",
                 vec![
-                    "Wait for the build to start, then target it with --build or --build-url."
+                    "Wait for the build to start, then pass its build URL or --build <number>."
                         .to_string(),
                 ],
             ));
@@ -451,7 +446,7 @@ async fn resolve_input_build(
                 "Unexpected Jenkins response while trying to resolve the latest build of {}: invalid build number.",
                 job.job_label
             ),
-            vec!["Retry with an explicit --build or --build-url.".to_string()],
+            vec!["Retry with a Jenkins build URL or --build <number>.".to_string()],
         ));
     }
     Ok(InputBuild {

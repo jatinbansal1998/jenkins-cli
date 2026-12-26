@@ -15,7 +15,7 @@ use super::trigger::{print_started, trigger};
 use super::wait::{WaitOptions, WaitResult, WatchStyle, wait_for_build};
 use super::{
     ActiveBuild, check_job_exclusivity, command_args, dispatch_active_build_action, history,
-    job_query, open_session_with_target, rerun, restart,
+    open_session_for_target, rerun, resolve_command_target, restart,
 };
 use crate::cli::args::GlobalArgs;
 use crate::cli::commands::BuildArgs;
@@ -43,7 +43,7 @@ use crate::output::{
 use crate::prompts::{self, PromptOption, Text, operation_cancelled};
 use crate::session::{OutputMode, Session};
 use crate::targets::{
-    UrlFlag, ensure_valid_url, infer_job_non_interactive, load_jobs_non_empty,
+    TargetPolicy, UrlFlag, ensure_valid_url, infer_job_non_interactive, load_jobs_non_empty,
     maybe_refresh_for_git_branch, normalize_controller_target_url,
 };
 use crate::watch::follow::{BuildFollower, FollowEvent, FollowTarget};
@@ -92,15 +92,14 @@ pub async fn run(
     args: &BuildArgs,
     branch_param_passed: bool,
 ) -> Result<u8, CliError> {
-    let session = open_session_with_target(
-        ctx,
-        global,
-        "build",
-        &[
-            (UrlFlag::BuildUrl, args.build_url.build_url.as_deref()),
-            (UrlFlag::JobUrl, args.job.job_url.as_deref()),
-        ],
+    let target_args = resolve_command_target(
+        &args.job,
+        args.build.build.as_deref(),
+        args.build_url.build_url.as_deref(),
+        None,
+        TargetPolicy::BuildOrJob,
     )?;
+    let session = open_session_for_target(ctx, global, "build", &target_args)?;
     if args.logs && args.watch == Some(true) {
         return Err(either_or("Use either --watch or --logs, not both."));
     }
@@ -134,10 +133,15 @@ pub async fn run(
     if args.rerun && has_from_stage {
         return Err(either_or("Use either --rerun or --from-stage, not both."));
     }
-    let has_build_selector = args.build.build.is_some() || args.build_url.build_url.is_some();
+    let has_build_selector = args.build.build.is_some() || target_args.build_url.is_some();
     if !args.rerun && !has_from_stage && has_build_selector {
+        let message = if args.build.build.is_none() && args.build_url.build_url.is_none() {
+            "A build URL requires --rerun or --from-stage."
+        } else {
+            "--build and --build-url require --rerun or --from-stage."
+        };
         return Err(CliError::usage(
-            "--build and --build-url require --rerun or --from-stage.",
+            message,
             vec![
                 "Pass --rerun to rebuild a past build with its recorded parameters, or --from-stage <stage> to restart a Declarative Pipeline from a stage."
                     .to_string(),
@@ -194,17 +198,17 @@ pub async fn run(
         &session.env.branch_param_default
     })?;
     assert_protected_mutation_allowed(&session.env)?;
-    let job = job_query(&args.job)?;
+    let job = target_args.job;
     let branch = args.branch.clone().unwrap_or_default();
     let default_branch = !session.interactive() && (args.without_params || args.default_branch);
     validate_build_options(
         job.as_deref(),
-        args.job.job_url.as_deref(),
+        target_args.job_url.as_deref(),
         &branch,
         &custom_params,
         default_branch,
     )?;
-    let job_url = normalize_optional_job_url(args.job.job_url.as_deref())
+    let job_url = normalize_optional_job_url(target_args.job_url.as_deref())
         .map(|u| normalize_controller_target_url(&u, &session.env.jenkins_url, UrlFlag::JobUrl))
         .transpose()?;
     let request = BuildRequest {
@@ -1060,9 +1064,8 @@ fn non_interactive_build_command(tip: &BuildTip) -> String {
     let mut parts = vec![
         SCRIPT_NAME.to_string(),
         "build".to_string(),
-        "--non-interactive".to_string(),
-        "--job-url".to_string(),
         shell_escape(tip.job_url),
+        "--non-interactive".to_string(),
     ];
     let branch = tip.branch.trim();
     if tip.default_branch || branch.is_empty() {
@@ -1195,13 +1198,13 @@ mod tests {
         };
         assert_eq!(
             non_interactive_build_command(&tip("BRANCH")),
-            "jenkins-cli build --non-interactive --job-url 'https://ci.example/job/app/' \
+            "jenkins-cli build 'https://ci.example/job/app/' --non-interactive \
              --branch 's3cr3t-or-branch' --param 'API_TOKEN=<redacted>' --param 'ENV=prod'"
         );
         // A branch parameter defined as a password is redacted like any other.
         assert_eq!(
             non_interactive_build_command(&tip("DEPLOY_KEY")),
-            "jenkins-cli build --non-interactive --job-url 'https://ci.example/job/app/' \
+            "jenkins-cli build 'https://ci.example/job/app/' --non-interactive \
              --branch '<redacted>' --branch-param 'DEPLOY_KEY' \
              --param 'API_TOKEN=<redacted>' --param 'ENV=prod'"
         );

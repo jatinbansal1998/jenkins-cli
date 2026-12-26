@@ -37,7 +37,8 @@ use crate::flows::{ActionEffect, MenuAction};
 use crate::jenkins::models::{BuildPermalink, TriggerBuildResult};
 use crate::session::Session;
 use crate::targets::{
-    ResolvedTarget, SelectorArgs, UrlFlag, parse_build_selection, resolve_job_target,
+    RawTargetArgs, ResolvedTarget, ResolvedTargetArgs, SelectorArgs, TargetPolicy, UrlFlag,
+    resolve_job_target, resolve_target_args,
 };
 use crate::watch::started_triggered_build;
 use input::{PendingInputsTarget, run_pending_inputs_menu};
@@ -143,19 +144,38 @@ pub fn open_session_with_target(
     Session::open_with_target(ctx, global, command, false, first_target_url(candidates))
 }
 
-/// `[job-name]` and `--job` name the same thing; both must agree.
-pub fn job_query(args: &JobArgs) -> Result<Option<String>, CliError> {
-    let positional = args.job_name.clone().filter(|name| !name.is_empty());
-    let option = args.job.clone().filter(|name| !name.is_empty());
-    if let (Some(positional), Some(option)) = (&positional, &option)
-        && positional != option
-    {
-        return Err(CliError::usage(
-            format!("Positional job \"{positional}\" conflicts with --job \"{option}\"."),
-            vec!["Pass the job once, or use the same value for both forms.".to_string()],
-        ));
-    }
-    Ok(positional.or(option))
+/// The session for a command whose target arguments were resolved by
+/// [`resolve_command_target`].
+pub fn open_session_for_target(
+    ctx: &Context,
+    global: &GlobalArgs,
+    command: &str,
+    target: &ResolvedTargetArgs,
+) -> Result<Session, CliError> {
+    Session::open_with_target(ctx, global, command, false, target.session_target())
+}
+
+/// Classifies any positional HTTP(S) Jenkins resource URL in `job` and
+/// reconciles it with explicit `--job`, `--job-url`, `--build-url`, and
+/// `--queue-url` flags under `policy`.
+pub fn resolve_command_target(
+    job: &JobArgs,
+    build: Option<&str>,
+    build_url: Option<&str>,
+    queue_url: Option<&str>,
+    policy: TargetPolicy,
+) -> Result<ResolvedTargetArgs, CliError> {
+    resolve_target_args(
+        RawTargetArgs {
+            positional: job.job_name.as_deref(),
+            job: job.job.as_deref(),
+            job_url: job.job_url.as_deref(),
+            build,
+            build_url,
+            queue_url,
+        },
+        policy,
+    )
 }
 
 /// Rejects passing both `--job` (or positional) and `--job-url`.
@@ -169,21 +189,15 @@ pub fn check_job_exclusivity(job: Option<&str>, job_url: Option<&str>) -> Result
     Ok(())
 }
 
-/// Builds a [`SelectorArgs`] from the common job/build/build-url fields.
+/// Builds a [`SelectorArgs`] from the common job/build/build-url/queue-url fields.
 pub fn build_selector(
     job: &JobArgs,
     build: Option<&str>,
     build_url: Option<&str>,
     queue_url: Option<&str>,
+    policy: TargetPolicy,
 ) -> Result<SelectorArgs, CliError> {
-    Ok(SelectorArgs {
-        job: job_query(job)?,
-        job_url: job.job_url.clone(),
-        build: parse_build_selection(build)?,
-        build_url: build_url.map(str::to_string),
-        queue_url: queue_url.map(str::to_string),
-        ..SelectorArgs::default()
-    })
+    resolve_command_target(job, build, build_url, queue_url, policy)?.into_selector(build)
 }
 
 pub fn build_target_selector(args: &BuildTargetArgs) -> Result<SelectorArgs, CliError> {
@@ -192,6 +206,7 @@ pub fn build_target_selector(args: &BuildTargetArgs) -> Result<SelectorArgs, Cli
         args.build.build.as_deref(),
         args.build_url.build_url.as_deref(),
         None,
+        TargetPolicy::BuildOrJob,
     )
 }
 
@@ -227,7 +242,7 @@ pub async fn resolve_completed_build(
                     ErrorCode::NoCompletedBuild,
                     format!("No completed builds found for {}.", target.job_label),
                     vec![
-                        "Trigger a build first, or pass --build <number> or --build-url <url>."
+                        "Trigger a build first, or pass --build <number> or a Jenkins build URL."
                             .to_string(),
                     ],
                 )),

@@ -245,10 +245,10 @@ pub struct CreateArgs {
 pub struct BuildArgs {
     #[command(flatten)]
     pub job: JobArgs,
-    /// Rerun the last failed build (or one selected with --build/--build-url) reusing its recorded parameters
+    /// Rerun the last failed build (or one selected with a build URL or --build) reusing its recorded parameters
     #[arg(long, action = ArgAction::Set, default_value_t = false)]
     pub rerun: bool,
-    /// Restart a completed Declarative Pipeline from a named stage (uses --build/--build-url or the last completed build)
+    /// Restart a completed Declarative Pipeline from a named stage (uses a build URL, --build, or the last completed build)
     #[arg(long, value_name = "stage")]
     pub from_stage: Option<String>,
     #[command(flatten)]

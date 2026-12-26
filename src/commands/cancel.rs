@@ -8,7 +8,9 @@ use serde::Serialize;
 
 use super::queue::running_build_label;
 use super::wait::{WaitOptions, wait_for_build};
-use super::{build_selector, check_job_exclusivity, job_query, open_session_with_target};
+use super::{
+    build_selector, check_job_exclusivity, open_session_for_target, resolve_command_target,
+};
 use crate::cli::args::GlobalArgs;
 use crate::cli::commands::CancelArgs;
 use crate::config::resolve::assert_protected_mutation_allowed;
@@ -23,7 +25,7 @@ use crate::output::{emit_json_success, print_error, print_hint, print_ok};
 use crate::prompts::{self, PromptOption, operation_cancelled};
 use crate::session::{OutputMode, Session};
 use crate::targets::{
-    ResolvedTarget, SelectorArgs, UrlFlag, resolve_build_selector, resolve_job_target,
+    ResolvedTarget, SelectorArgs, TargetPolicy, resolve_build_selector, resolve_job_target,
 };
 use crate::watch::find_queue_item_for_job;
 use crate::watch::follow::FollowTarget;
@@ -92,16 +94,14 @@ struct CancelAllReceipt {
 }
 
 pub async fn run(ctx: &Context, global: &GlobalArgs, args: &CancelArgs) -> Result<(), CliError> {
-    let session = open_session_with_target(
-        ctx,
-        global,
-        "cancel",
-        &[
-            (UrlFlag::BuildUrl, args.build_url.build_url.as_deref()),
-            (UrlFlag::JobUrl, args.job.job_url.as_deref()),
-            (UrlFlag::QueueUrl, args.queue_url.queue_url.as_deref()),
-        ],
+    let target = resolve_command_target(
+        &args.job,
+        args.build.build.as_deref(),
+        args.build_url.build_url.as_deref(),
+        args.queue_url.queue_url.as_deref(),
+        TargetPolicy::Any,
     )?;
+    let session = open_session_for_target(ctx, global, "cancel", &target)?;
     run_with(ctx, &session, args).await
 }
 
@@ -115,6 +115,7 @@ pub async fn run_with(ctx: &Context, session: &Session, args: &CancelArgs) -> Re
         args.build.build.as_deref(),
         args.build_url.build_url.as_deref(),
         args.queue_url.queue_url.as_deref(),
+        TargetPolicy::Any,
     )?;
     selector.allow_queue = true;
     assert_protected_mutation_allowed(&session.env)?;
@@ -187,14 +188,21 @@ async fn run_cancel_all(
     session: &Session,
     args: &CancelArgs,
 ) -> Result<(), CliError> {
+    let target_args = resolve_command_target(
+        &args.job,
+        args.build.build.as_deref(),
+        args.build_url.build_url.as_deref(),
+        args.queue_url.queue_url.as_deref(),
+        TargetPolicy::Any,
+    )?;
     let has_specific = args.build.build.is_some()
-        || args.build_url.build_url.is_some()
-        || args.queue_url.queue_url.is_some();
+        || target_args.build_url.is_some()
+        || target_args.queue_url.is_some();
     if has_specific {
         return Err(CliError::usage(
-            "--all cancels all active builds of a job and cannot be combined with --build, --build-url, or --queue-url.",
+            "--all cancels all active builds of a job and cannot be combined with a build/queue URL or --build.",
             vec![
-                "Pass a job name or --job-url with --all, or drop --all to cancel one target."
+                "Pass a job name or Jenkins job URL with --all, or drop --all to cancel one target."
                     .to_string(),
             ],
         ));
@@ -202,12 +210,11 @@ async fn run_cancel_all(
     assert_protected_mutation_allowed(&session.env)?;
     let structured = session.mode == OutputMode::Json;
     let non_interactive = !session.interactive();
-    let job = job_query(&args.job)?;
-    check_job_exclusivity(job.as_deref(), args.job.job_url.as_deref())?;
+    check_job_exclusivity(target_args.job.as_deref(), target_args.job_url.as_deref())?;
     let target = resolve_job_target(
         session,
-        job.as_deref(),
-        args.job.job_url.as_deref(),
+        target_args.job.as_deref(),
+        target_args.job_url.as_deref(),
         non_interactive,
     )
     .await?;

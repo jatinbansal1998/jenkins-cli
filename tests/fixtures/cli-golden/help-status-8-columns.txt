@@ -23,8 +23,7 @@ als:
         a
         m
         e
-        o
-        r
+        ,
         d
         e
         s
@@ -36,6 +35,57 @@ als:
         i
         o
         n
+        ,
+        o
+        r
+        J
+        e
+        n
+        k
+        i
+        n
+        s
+        U
+        R
+        L
+        (
+        j
+        o
+        b
+        ,
+        b
+        u
+        i
+        l
+        d
+        ,
+        o
+        r
+        q
+        u
+        e
+        u
+        e
+        ,
+        d
+        e
+        p
+        e
+        n
+        d
+        i
+        n
+        g
+        o
+        n
+        c
+        o
+        m
+        m
+        a
+        n
+        d
+        )
   [strin
       g]
 
@@ -1013,25 +1063,6 @@ Options:
         n
   [strin
       g]
-        F
-      -  u
-      -  l
-      j  l
-      o  J
-      b  e
-      -  n
-      u  k
-      r  i
-      l  n
-        s
-        j
-        o
-        b
-        U
-        R
-        L
-  [strin
-      g]
         T
       -  a
       -  r
@@ -1107,43 +1138,24 @@ Options:
         i
         t
         h
-        -
-        -
-        j
-        o
-        b
-        /
-        -
-        -
+        [
         j
         o
         b
         -
-        u
+        n
+        a
+        m
+        e
+        ]
+        o
         r
-        l
+        -
+        -
+        j
+        o
+        b
         )
-  [strin
-      g]
-        F
-      -  u
-      -  l
-      b  l
-      u  J
-      i  e
-      l  n
-      d  k
-      -  i
-      u  n
-      r  s
-      l  b
-        u
-        i
-        l
-        d
-        U
-        R
-        L
   [strin
       g]
         I

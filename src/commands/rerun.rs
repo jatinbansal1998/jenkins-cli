@@ -17,7 +17,9 @@ use crate::jenkins::models::{BuildPermalink, BuildStatus, TriggerBuildResult};
 use crate::jenkins::normalize::{extract_branch_from_params, to_param_record};
 use crate::output::{emit_json_success, print_ok};
 use crate::session::{OutputMode, Session};
-use crate::targets::{ResolvedTarget, SelectorArgs, resolve_build_selector, resolve_job_target};
+use crate::targets::{
+    ResolvedTarget, SelectorArgs, TargetPolicy, resolve_build_selector, resolve_job_target,
+};
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -60,6 +62,7 @@ pub async fn run_build_rerun(
         args.build.build.as_deref(),
         args.build_url.build_url.as_deref(),
         None,
+        TargetPolicy::BuildOrJob,
     )?;
     let (rerun, job_label, job_url, source) = execute_rerun(session, &selector).await?;
     let structured = session.mode == OutputMode::Json;

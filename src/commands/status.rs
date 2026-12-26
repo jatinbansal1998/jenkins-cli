@@ -11,8 +11,8 @@ use serde::Serialize;
 
 use super::changes::{JsonPagination, parse_limit, render_changes};
 use super::{
-    build_selector, check_job_exclusivity, dispatch_job_menu_action, job_query,
-    open_session_with_target,
+    check_job_exclusivity, dispatch_job_menu_action, open_session_for_target,
+    resolve_command_target,
 };
 use crate::cli::args::GlobalArgs;
 use crate::cli::commands::StatusArgs;
@@ -31,8 +31,9 @@ use crate::jobs::state::{
 use crate::output::{emit_json_success, print_hint, print_line, print_ok, write_stdout};
 use crate::session::{OutputMode, Session};
 use crate::targets::{
-    JobTarget, ResolvedTarget, SelectorArgs, UrlFlag, normalize_controller_target_url,
-    resolve_build_selector, resolve_job_target, resolve_job_targets,
+    JobTarget, ResolvedTarget, SelectorArgs, TargetPolicy, UrlFlag,
+    normalize_controller_target_url, resolve_build_selector, resolve_job_target,
+    resolve_job_targets,
 };
 
 #[derive(Debug, Serialize)]
@@ -62,15 +63,14 @@ pub async fn run(
     args: &StatusArgs,
     limit_passed: bool,
 ) -> Result<u8, CliError> {
-    let session = &open_session_with_target(
-        ctx,
-        global,
-        "status",
-        &[
-            (UrlFlag::BuildUrl, args.build_url.build_url.as_deref()),
-            (UrlFlag::JobUrl, args.job.job_url.as_deref()),
-        ],
+    let target_args = resolve_command_target(
+        &args.job,
+        args.build.build.as_deref(),
+        args.build_url.build_url.as_deref(),
+        None,
+        TargetPolicy::BuildOrJob,
     )?;
+    let session = &open_session_for_target(ctx, global, "status", &target_args)?;
     let filter = args.filter.filter();
     let wants_changes = args.changes || args.paths || !filter.is_empty();
     if limit_passed && !wants_changes {
@@ -88,12 +88,7 @@ pub async fn run(
     } else {
         None
     };
-    let selector = build_selector(
-        &args.job,
-        args.build.build.as_deref(),
-        args.build_url.build_url.as_deref(),
-        None,
-    )?;
+    let selector = target_args.into_selector(args.build.build.as_deref())?;
     if session.mode == OutputMode::Json {
         return run_json(ctx, session, &selector, changes_req.as_ref())
             .await
@@ -101,8 +96,7 @@ pub async fn run(
     }
     let non_interactive = !session.interactive();
     let has_exact = selector.build.is_some()
-        || args
-            .build_url
+        || selector
             .build_url
             .as_deref()
             .is_some_and(|u| !u.trim().is_empty());
@@ -114,13 +108,17 @@ pub async fn run(
         run_exact(ctx, session, &selector, non_interactive).await?;
         return Ok(0);
     }
-    let job = job_query(&args.job)?;
-    check_job_exclusivity(job.as_deref(), args.job.job_url.as_deref())?;
+    check_job_exclusivity(selector.job.as_deref(), selector.job_url.as_deref())?;
     if !non_interactive {
-        return run_interactive(ctx, session, job, args.job.job_url.clone()).await;
+        return run_interactive(ctx, session, selector.job, selector.job_url).await;
     }
-    let target =
-        resolve_job_target(session, job.as_deref(), args.job.job_url.as_deref(), true).await?;
+    let target = resolve_job_target(
+        session,
+        selector.job.as_deref(),
+        selector.job_url.as_deref(),
+        true,
+    )
+    .await?;
     show_job(ctx, session, target).await
 }
 
@@ -290,7 +288,7 @@ fn no_builds_error(job_label: &str) -> CliError {
     CliError::new(
         ErrorCode::NoBuilds,
         format!("No builds found for {job_label}."),
-        vec!["Trigger a build first, or pass --build <number> or --build-url <url>.".to_string()],
+        vec!["Trigger a build first, or pass --build <number> or a Jenkins build URL.".to_string()],
     )
 }
 
