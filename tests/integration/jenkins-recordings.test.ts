@@ -5,7 +5,7 @@
  * fails when the controller's response no longer has the recorded shape.
  *
  * Record with:
- *   JENKINS_RECORD_FIXTURES=1 bun run test:integration:jenkins --shard 1
+ *   JENKINS_RECORD_FIXTURES=1 bun run test:integration:jenkins --shard 3
  *
  * Scrubbing, the only change made to a recording: absolute URLs of the
  * controller (origin plus context path) become RECORDED_ROOT, only the
