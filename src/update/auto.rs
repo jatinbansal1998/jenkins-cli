@@ -71,6 +71,7 @@ pub async fn run(ctx: &Context, current_version: &str, state: &UpdateState) {
     ) else {
         return;
     };
+    let github = github.with_token(ctx.env.github_token());
     let Ok(release) = github.latest_release(state.channel()).await else {
         return;
     };

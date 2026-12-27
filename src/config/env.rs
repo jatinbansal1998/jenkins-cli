@@ -72,9 +72,21 @@ env_snapshot! {
     xdg_runtime_dir: String => "XDG_RUNTIME_DIR",
     ssl_cert_file: String => "SSL_CERT_FILE",
     node_extra_ca_certs: String => "NODE_EXTRA_CA_CERTS",
+    github_token: Secret => "GITHUB_TOKEN",
+    gh_token: Secret => "GH_TOKEN",
 }
 
 impl EnvSnapshot {
+    /// Optional GitHub token (`GITHUB_TOKEN`, falling back to `GH_TOKEN`) used
+    /// only when unauthenticated GitHub updater requests hit a rate limit.
+    pub fn github_token(&self) -> Option<&str> {
+        [self.github_token.as_ref(), self.gh_token.as_ref()]
+            .into_iter()
+            .flatten()
+            .map(|s| s.expose().trim())
+            .find(|s| !s.is_empty())
+    }
+
     /// 1.x's rules: `--no-color` wins, then
     /// `FORCE_COLOR` (`0`/`false` turn color off), then `NO_COLOR` or a dumb
     /// terminal, then whether stdout is a terminal.
@@ -119,5 +131,25 @@ mod tests {
             ..EnvSnapshot::default()
         };
         assert!(!forced_off.color_enabled(false, true));
+    }
+
+    #[test]
+    fn github_token_prefers_github_token_over_gh_token_and_skips_blank() {
+        let empty = EnvSnapshot::default();
+        assert_eq!(empty.github_token(), None);
+
+        let fallback = EnvSnapshot {
+            github_token: Some(Secret::from("   ")),
+            gh_token: Some(Secret::from("ghp_from_gh")),
+            ..EnvSnapshot::default()
+        };
+        assert_eq!(fallback.github_token(), Some("ghp_from_gh"));
+
+        let both = EnvSnapshot {
+            github_token: Some(Secret::from("ghp_primary")),
+            gh_token: Some(Secret::from("ghp_secondary")),
+            ..EnvSnapshot::default()
+        };
+        assert_eq!(both.github_token(), Some("ghp_primary"));
     }
 }
