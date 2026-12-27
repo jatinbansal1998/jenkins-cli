@@ -696,7 +696,11 @@ impl Http {
 
     pub async fn http_error(&self, response: Response, context: &str) -> CliError {
         let status = response.status().as_u16();
-        let detail = read_error_detail_until(response, None).await;
+        let headers = response.headers().clone();
+        let (detail, raw_body) = read_error_detail_and_raw(response, None).await;
+        if status == 403 && is_proxy_block(&headers, detail.as_deref(), raw_body.as_deref()) {
+            return proxy_block_error(context, detail.as_deref());
+        }
         let mut error = http_status_error(status, context, detail.as_deref());
         if self.anonymous && matches!(status, 401 | 403) {
             error.hints = anonymous_auth_hints();
@@ -902,6 +906,69 @@ fn is_build_resource_context(context: &str) -> bool {
     ) || context.starts_with("download artifact ")
 }
 
+fn is_proxy_block(headers: &HeaderMap, detail: Option<&str>, raw_body: Option<&str>) -> bool {
+    if headers.contains_key("x-jenkins") {
+        return false;
+    }
+    if headers.contains_key("akamai-grn")
+        || headers.contains_key("cf-mitigated")
+        || header_text(headers, "server")
+            .is_some_and(|s| s.to_ascii_lowercase().contains("akamaighost"))
+    {
+        return true;
+    }
+    let decoded_raw = raw_body.map(decode_html_entities);
+    let matches_text = |predicate: &dyn Fn(&str) -> bool| {
+        detail
+            .map(str::to_ascii_lowercase)
+            .is_some_and(|s| predicate(&s))
+            || decoded_raw
+                .as_deref()
+                .map(str::to_ascii_lowercase)
+                .is_some_and(|s| predicate(&s))
+    };
+    if matches_text(&|lower| {
+        lower.contains("errors.edgesuite.net")
+            || (lower.contains("access denied") && lower.contains("reference #"))
+    }) {
+        return true;
+    }
+    if headers.contains_key("cf-ray")
+        && matches_text(&|lower| {
+            lower.contains("attention required")
+                || lower.contains("just a moment")
+                || lower.contains("access denied")
+        })
+    {
+        return true;
+    }
+    (headers.contains_key("x-amz-cf-id") || matches_text(&|lower| lower.contains("cloudfront")))
+        && matches_text(&|lower| {
+            lower.contains("request could not be satisfied")
+                || lower.contains("request blocked")
+                || lower.contains("access denied")
+        })
+}
+
+fn proxy_block_error(context: &str, detail: Option<&str>) -> CliError {
+    let message = match detail {
+        Some(d) => format!(
+            "A proxy or firewall in front of Jenkins returned HTTP 403 while trying to {context}: {d}"
+        ),
+        None => format!(
+            "A proxy or firewall in front of Jenkins returned HTTP 403 while trying to {context}."
+        ),
+    };
+    CliError::new(
+        ErrorCode::JenkinsAuthError,
+        message,
+        [
+            "This request was blocked before reaching Jenkins (likely by a WAF, CDN, or IP allowlist).",
+            "Check your VPN or network connection; if it persists, share the reference ID or error details with your network team.",
+        ],
+    )
+}
+
 fn http_error_message(status: u16, context: &str, detail: Option<&str>) -> String {
     match detail {
         Some(d) => format!("Jenkins returned HTTP {status} while trying to {context}: {d}"),
@@ -1002,21 +1069,30 @@ async fn read_error_detail_until(
     response: Response,
     deadline: Option<tokio::time::Instant>,
 ) -> Option<String> {
+    read_error_detail_and_raw(response, deadline).await.0
+}
+
+async fn read_error_detail_and_raw(
+    response: Response,
+    deadline: Option<tokio::time::Instant>,
+) -> (Option<String>, Option<String>) {
     if let Some(detail) = header_text(response.headers(), "x-error")
         .filter(|s| !s.trim().is_empty())
         .map(|s| truncate_error_detail(s.trim()))
     {
-        return Some(detail);
+        return (Some(detail), None);
     }
     let ct = content_type_lower(response.headers());
     let body = match deadline {
-        Some(d) => tokio::time::timeout_at(d, response.text())
-            .await
-            .ok()?
-            .ok()?,
+        Some(d) => match tokio::time::timeout_at(d, response.text()).await {
+            Ok(Ok(text)) => text,
+            _ => return (None, None),
+        },
         None => response.text().await.unwrap_or_default(),
     };
-    error_detail_from_body(&ct, &body)
+    let detail = error_detail_from_body(&ct, &body);
+    let raw = (!body.trim().is_empty()).then_some(body);
+    (detail, raw)
 }
 
 pub fn error_detail_from_body(content_type: &str, body: &str) -> Option<String> {
@@ -1037,21 +1113,35 @@ fn normalize_error_body(body: &str) -> String {
         Regex::new(r"(?is)<style\b[^>]*>.*?</style>|<script\b[^>]*>.*?</script>")
             .expect("valid static regex")
     });
+    static BODY_TAG: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?is)<body\b[^>]*>(.*?)(?:</body>|$)").expect("valid static regex")
+    });
     static TAG: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"<[^>]+>").expect("valid static regex"));
     static MESSAGE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?i)\bMESSAGE:\s*(.+?)(?:\s+(?:SERVLET|URI|STATUS):|$)")
             .expect("valid static regex")
     });
-    let body = match body
+    let extract_text = |fragment: &str| {
+        let without_code = CODE.replace_all(fragment, " ");
+        let stripped = TAG.replace_all(&without_code, " ");
+        decode_html_entities(&stripped)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let readable = match body
         .find("<div id=\"main-panel\"")
         .and_then(|start| body.get(start..))
     {
-        Some(panel) => panel.split_once("<footer").map_or(panel, |(head, _)| head),
-        None => body,
+        Some(panel) => extract_text(panel.split_once("<footer").map_or(panel, |(head, _)| head)),
+        None => BODY_TAG
+            .captures(body)
+            .and_then(|c| c.get(1))
+            .map(|m| extract_text(m.as_str()))
+            .filter(|text| !text.is_empty())
+            .unwrap_or_else(|| extract_text(body)),
     };
-    let readable = decode_basic_html_entities(&TAG.replace_all(&CODE.replace_all(body, " "), " "));
-    let readable = readable.split_whitespace().collect::<Vec<_>>().join(" ");
     if let Some(m) = MESSAGE.captures(&readable).and_then(|c| c.get(1)) {
         let msg = m.as_str().trim();
         if !msg.is_empty() {
@@ -1061,22 +1151,43 @@ fn normalize_error_body(body: &str) -> String {
     readable
 }
 
-fn decode_basic_html_entities(value: &str) -> String {
+fn decode_html_entities(value: &str) -> String {
     static ENTITY: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)&(?:nbsp|quot|#39|apos|lt|gt|amp);").expect("valid static regex")
+        Regex::new(r"(?i)&(?:nbsp|quot|apos|lt|gt|amp|#\d+|#x[0-9a-f]+);")
+            .expect("valid static regex")
     });
     ENTITY
         .replace_all(value, |c: &regex::Captures| {
-            match c[0].to_lowercase().as_str() {
+            let raw = &c[0];
+            if let Some(hex) = raw
+                .strip_prefix("&#x")
+                .or_else(|| raw.strip_prefix("&#X"))
+                .and_then(|s| s.strip_suffix(';'))
+            {
+                return decode_numeric_entity(hex, 16).unwrap_or_else(|| raw.to_string());
+            }
+            if let Some(dec) = raw.strip_prefix("&#").and_then(|s| s.strip_suffix(';')) {
+                return decode_numeric_entity(dec, 10).unwrap_or_else(|| raw.to_string());
+            }
+            match raw.to_ascii_lowercase().as_str() {
                 "&nbsp;" => " ",
                 "&quot;" => "\"",
-                "&#39;" | "&apos;" => "'",
+                "&apos;" => "'",
                 "&lt;" => "<",
                 "&gt;" => ">",
                 _ => "&",
             }
+            .to_string()
         })
         .into_owned()
+}
+
+fn decode_numeric_entity(digits: &str, radix: u32) -> Option<String> {
+    let code = u32::from_str_radix(digits, radix).ok()?;
+    if code == 0 {
+        return None;
+    }
+    char::from_u32(code).map(|ch| ch.to_string())
 }
 
 pub fn truncate_error_detail(value: &str) -> String {
@@ -1152,6 +1263,48 @@ mod tests {
             error_detail_from_body("text/plain", "<p>Hello&nbsp;<b>there</b></p>").as_deref(),
             Some("Hello there")
         );
+        let akamai = "<HTML><HEAD><TITLE>Access Denied</TITLE></HEAD><BODY><H1>Access Denied</H1>You don't have permission to access \"http&#58;&#47;&#47;ci&#46;example&#47;api&#x3F;\"<BR>Reference&#32;&#35;18&#46;abc &#0; &#x110000;</BODY></HTML>";
+        assert_eq!(
+            error_detail_from_body("text/html", akamai).as_deref(),
+            Some(
+                "Access Denied You don't have permission to access \"http://ci.example/api?\" Reference #18.abc &#0; &#x110000;"
+            )
+        );
+    }
+
+    #[test]
+    fn proxy_block_detection_respects_x_jenkins_and_matches_waf_signals() {
+        let mut headers = HeaderMap::new();
+        assert!(!is_proxy_block(&headers, Some("Access Denied"), None));
+        assert!(is_proxy_block(
+            &headers,
+            Some("Access Denied https://errors.edgesuite.net/18.abc"),
+            None
+        ));
+
+        headers.insert("server", "AkamaiGHost".parse().unwrap());
+        assert!(is_proxy_block(&headers, None, None));
+
+        headers.insert("x-jenkins", "2.479.1".parse().unwrap());
+        assert!(
+            !is_proxy_block(
+                &headers,
+                Some("Access Denied https://errors.edgesuite.net/18.abc"),
+                None
+            ),
+            "responses carrying x-jenkins reached Jenkins"
+        );
+
+        let mut cf_headers = HeaderMap::new();
+        cf_headers.insert("cf-mitigated", "challenge".parse().unwrap());
+        assert!(is_proxy_block(&cf_headers, None, None));
+
+        let mut cf_ray = HeaderMap::new();
+        cf_ray.insert("cf-ray", "8abc-SIN".parse().unwrap());
+        let cf_html = "<html><head><title>Attention Required</title></head><body>Sorry, you have been blocked</body></html>";
+        let detail = error_detail_from_body("text/html", cf_html);
+        assert_eq!(detail.as_deref(), Some("Sorry, you have been blocked"));
+        assert!(is_proxy_block(&cf_ray, detail.as_deref(), Some(cf_html)));
     }
 
     #[test]

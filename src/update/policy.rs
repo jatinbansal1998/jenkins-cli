@@ -133,7 +133,8 @@ pub async fn enforce(
         return Err(error);
     }
     let github = GitHub::new(GITHUB_API_BASE, current_version, None, &ctx.logger)
-        .map_err(|_| error.clone())?;
+        .map_err(|_| error.clone())?
+        .with_token(ctx.env.github_token());
     run_update(
         &github,
         &ctx.paths.config_dir,
@@ -199,6 +200,7 @@ pub async fn refresh(ctx: &Context, current_version: &str) {
     ) else {
         return;
     };
+    let github = github.with_token(ctx.env.github_token());
     let Some(policy) = github.version_policy().await.and_then(parse_policy) else {
         return;
     };

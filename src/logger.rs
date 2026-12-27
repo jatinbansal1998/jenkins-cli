@@ -24,6 +24,7 @@ pub struct Logger {
     version: String,
     debug: AtomicBool,
     wrote: AtomicBool,
+    command: Mutex<Option<String>>,
     secrets: Mutex<Vec<String>>,
 }
 
@@ -34,8 +35,15 @@ impl Logger {
             version: version.to_string(),
             debug: AtomicBool::new(false),
             wrote: AtomicBool::new(false),
+            command: Mutex::new(None),
             secrets: Mutex::new(Vec::new()),
         }
+    }
+
+    pub fn set_command(&self, command: impl Into<String>) {
+        let command = command.into();
+        let trimmed = command.trim();
+        *lock_mutex(&self.command) = (!trimmed.is_empty()).then(|| trimmed.to_string());
     }
 
     pub fn set_debug(&self, enabled: bool) {
@@ -74,6 +82,9 @@ impl Logger {
             error.location,
             error.code.as_str()
         );
+        if let Some(command) = lock_mutex(&self.command).as_deref() {
+            let _ = write!(entry, "\n  command: {command}");
+        }
         for hint in &error.hints {
             let _ = write!(entry, "\n  hint: {hint}");
         }
@@ -252,6 +263,23 @@ mod tests {
             text,
             format!(
                 "[2026-12-10T08:00:00.000Z] jenkins-cli 9.9.9\nCliError: bad <redacted> and <redacted>\n    at {}\n  code: JENKINS_AUTH_ERROR\n  hint: hint <redacted>\n\n",
+                error.location
+            )
+        );
+    }
+
+    #[test]
+    fn error_log_records_command_when_set() {
+        let dir = tempfile::tempdir().unwrap();
+        let logger = Logger::new(dir.path().join("cfg"), "9.9.9");
+        logger.set_command("update");
+        let error = CliError::new(ErrorCode::UpdateFailed, "rate limited", ());
+        logger.log_cli_error(&error, at(2026, 12, 10, 8));
+        let text = fs::read_to_string(dir.path().join("cfg/error-2026-12-10.log")).unwrap();
+        assert_eq!(
+            text,
+            format!(
+                "[2026-12-10T08:00:00.000Z] jenkins-cli 9.9.9\nCliError: rate limited\n    at {}\n  code: UPDATE_FAILED\n  command: update\n\n",
                 error.location
             )
         );

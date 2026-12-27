@@ -152,6 +152,7 @@ async fn dispatch(
     } else {
         scan.path.iter().map(String::as_str).collect()
     };
+    ctx.logger.set_command(path.join(" "));
     let json_supported = supports_json(&root, &path);
     let argv = std::iter::once("jenkins-cli".to_string()).chain(scan.normalized.iter().cloned());
     let cli = root
@@ -226,7 +227,8 @@ async fn run_command(cli: &Cli, norm: &[String], ctx: &Context) -> Result<u8, Cl
             Ok(())
         }
         Some(Command::Update(a)) => {
-            let gh = GitHub::new(GITHUB_API_BASE, VERSION, None, &ctx.logger)?;
+            let gh = GitHub::new(GITHUB_API_BASE, VERSION, None, &ctx.logger)?
+                .with_token(ctx.env.github_token());
             let opts = UpdateOptions {
                 tag: a.tag.clone(),
                 check: a.check,

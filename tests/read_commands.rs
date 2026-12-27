@@ -1445,3 +1445,113 @@ async fn view_prefixed_job_urls_cancel_matching_queued_builds() {
     let one_doc: serde_json::Value = serde_json::from_slice(&cancel_one.stdout).unwrap();
     assert_eq!(one_doc["data"]["targetType"], "queue");
 }
+
+#[tokio::test]
+async fn proxy_waf_403_decodes_entities_explains_proxy_block_and_logs_command() {
+    let akamai_html = r#"<HTML><HEAD>
+<TITLE>Access Denied</TITLE>
+</HEAD><BODY>
+<H1>Access Denied</H1>
+You don't have permission to access "http&#58;&#47;&#47;jenkins&#46;example&#46;org&#47;api&#47;json&#63;" on this server.<P>
+Reference&#32;&#35;18&#46;54f5d217&#46;1798366163&#46;333b66e4<BR>
+https&#58;&#47;&#47;errors&#46;edgesuite&#46;net&#47;18&#46;54f5d217&#46;1798366163&#46;333b66e4
+</BODY>
+</HTML>"#;
+
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/json"))
+        .respond_with(
+            ResponseTemplate::new(403)
+                .insert_header("content-type", "text/html")
+                .insert_header("server", "AkamaiGHost")
+                .set_body_string(akamai_html),
+        )
+        .mount(&server)
+        .await;
+
+    let home = TempDir::new().unwrap();
+    let output = cli(&home, &server)
+        .args(["list", "--refresh", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(3));
+    let doc: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(doc["error"]["code"], "JENKINS_AUTH_ERROR", "{doc}");
+    let message = doc["error"]["message"].as_str().unwrap();
+    assert!(
+        message.starts_with(
+            "A proxy or firewall in front of Jenkins returned HTTP 403 while trying to list jobs: "
+        ),
+        "{message}"
+    );
+    assert!(
+        message.contains("http://jenkins.example.org/api/json?"),
+        "{message}"
+    );
+    assert!(
+        message.contains("Reference #18.54f5d217.1798366163.333b66e4"),
+        "{message}"
+    );
+    assert!(
+        message.contains("https://errors.edgesuite.net/18.54f5d217.1798366163.333b66e4"),
+        "{message}"
+    );
+    assert!(!message.contains("&#58;"), "{message}");
+    assert!(
+        !message.contains("Access Denied Access Denied"),
+        "{message}"
+    );
+    let hints = doc["error"]["hints"].to_string();
+    assert!(hints.contains("WAF, CDN, or IP allowlist"), "{hints}");
+    assert!(hints.contains("VPN"), "{hints}");
+
+    // Verify error-*.log records the subcommand name cleanly.
+    let log_dir = home.path().join("config");
+    let log_file = std::fs::read_dir(&log_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("error-") && n.ends_with(".log"))
+        })
+        .expect("error log written");
+    let log_text = std::fs::read_to_string(log_file).unwrap();
+    assert!(log_text.contains("\n  command: list\n"), "{log_text}");
+}
+
+#[tokio::test]
+async fn real_jenkins_403_with_x_jenkins_header_is_not_misclassified_as_proxy_block() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/json"))
+        .respond_with(
+            ResponseTemplate::new(403)
+                .insert_header("content-type", "text/html")
+                .insert_header("x-jenkins", "2.479.1")
+                .set_body_string(
+                    "<html><head><title>Access Denied</title></head><body><h1>Access Denied</h1><p>ci is missing the Overall/Read permission (Reference #42)</p></body></html>",
+                ),
+        )
+        .mount(&server)
+        .await;
+
+    let home = TempDir::new().unwrap();
+    let output = cli(&home, &server)
+        .args(["list", "--refresh", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(3));
+    let doc: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(doc["error"]["code"], "JENKINS_AUTH_ERROR", "{doc}");
+    let message = doc["error"]["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("Jenkins returned HTTP 403 while trying to list jobs: "),
+        "{message}"
+    );
+    assert!(
+        !message.contains("Access Denied Access Denied"),
+        "{message}"
+    );
+}
