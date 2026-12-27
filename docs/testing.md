@@ -64,7 +64,14 @@ elsewhere. Install the provider's GitHub App on this repository first, or the
 jobs stay queued. Then set the `MACOS_RUNNER` repository variable to its runner
 label, such as Avrea's `avrea-macos-26-8-vcpu`, and re-run the jobs. Those
 minutes are paid: delete the variable once the pull request is green. Runs on
-`main` and release builds always use GitHub.
+`main` always use GitHub.
+
+A release tag ignores the variable. It tries GitHub first, and GitHub cancels a
+macOS job it has no machine for after 15 minutes. If the tests and every other
+build passed, `release.yml` then builds only the missing macOS files on one
+Avrea machine and publishes. GitHub still marks that run failed, because of the
+cancelled jobs, so check the published files instead. The macOS check of the
+published files stays on GitHub.
 
 Windows runs only `tests/integration/jenkins-windows.test.ts`: login into
 Credential Manager, a watched build, its logs and artifacts, and logout. The

@@ -109,8 +109,87 @@ jobs:
           NO_COLOR: "1"
         run: bun run test:harness
 
-  release:
+  # GitHub cancels a job it finds no macOS machine for after 15 minutes. List
+  # the macOS builds lost that way, and none when anything else is wrong: a
+  # build that ran and failed would fail on Avrea too, at a cost.
+  missing-macos:
+    name: Find macOS builds GitHub had no machine for
     needs: [build, test]
+    if: ${{ !cancelled() && needs.test.result == 'success' && needs.build.result != 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      assets: ${{ steps.find.outputs.assets }}
+    steps:
+      - name: List macOS builds that never got a machine
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          assets="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?per_page=100" | jq -rs '
+            [.[].jobs[] | select(.name | startswith("build / "))
+              | {asset: (.name | capture("\\((?<asset>.+)\\)").asset), conclusion,
+                 no_machine: (.conclusion == "cancelled" and (.runner_id // 0) == 0)}]
+            | map(select(.conclusion != "success"))
+            | if all(.no_machine and (.asset | contains("darwin"))) then map(.asset) | join(" ") else "" end')"
+          echo "Builds to run on Avrea: ${assets:-none}" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "assets=$assets" >> "$GITHUB_OUTPUT"
+
+  # Avrea minutes are paid, so one machine builds every missing target, with
+  # no cache steps, and everything else stays on GitHub.
+  build-macos-avrea:
+    name: Build missing macOS binaries on Avrea
+    needs: missing-macos
+    if: ${{ !cancelled() && needs.missing-macos.outputs.assets != '' }}
+    runs-on: avrea-macos-26-8-vcpu
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+          persist-credentials: false
+
+      - name: Build release binaries
+        env:
+          ASSETS: ${{ needs.missing-macos.outputs.assets }}
+        run: |
+          set -euo pipefail
+          target_of() {
+            case "$1" in
+              jenkins-cli-darwin-x64) echo x86_64-apple-darwin ;;
+              jenkins-cli-darwin-arm64) echo aarch64-apple-darwin ;;
+              *) echo "Unknown macOS asset: $1" >&2; return 1 ;;
+            esac
+          }
+          rustup toolchain install --no-self-update
+          args=()
+          for asset in $ASSETS; do
+            target="$(target_of "$asset")"
+            rustup target add "$target"
+            args+=(--target "$target")
+          done
+          cargo build --release --locked "${args[@]}"
+          mkdir -p dist
+          for asset in $ASSETS; do
+            target="$(target_of "$asset")"
+            cp "target/$target/release/jenkins-cli" "dist/$asset"
+          done
+          ls -l dist
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-binaries-macos-avrea
+          path: dist
+          if-no-files-found: error
+
+  release:
+    needs: [build, test, build-macos-avrea]
+    if: ${{ !cancelled() && needs.test.result == 'success' && (needs.build.result == 'success' || needs.build-macos-avrea.result == 'success') }}
     runs-on: ubuntu-latest
     outputs:
       tag_name: ${{ steps.resolve_release_inputs.outputs.tag_name }}
@@ -231,6 +310,9 @@ jobs:
   validate-release-assets:
     name: Validate release asset (${{ matrix.os }})
     needs: release
+    # The default condition skips this when any earlier job was cancelled, even
+    # one Avrea made up for.
+    if: ${{ !cancelled() && needs.release.result == 'success' }}
     permissions:
       contents: read
     strategy:
