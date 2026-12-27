@@ -154,7 +154,12 @@ gh release view "v${NEXT}"
 gh api repos/{owner}/{repo}/releases/latest -q '.tag_name, .prerelease'
 ```
 
-If the workflow failed, fix and re-run; do not hand-upload binaries unless the user asks.
+When GitHub has no macOS machine, the workflow builds the macOS files on Avrea
+after 15 minutes and publishes, but the run still ends as failed. That is
+expected if the only unsuccessful jobs are macOS ones GitHub cancelled without a
+machine; confirm the release has both `jenkins-cli-darwin-*` files.
+
+If the workflow failed otherwise, fix and re-run; do not hand-upload binaries unless the user asks.
 
 ## Step 4 — Write release notes
 
