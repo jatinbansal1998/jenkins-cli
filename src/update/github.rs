@@ -28,6 +28,8 @@ pub const GITHUB_API_BASE: &str = "https://api.github.com";
 /// For people only (user agent, help): never used to find releases.
 pub const GITHUB_REPO_URL: &str = "https://github.com/jatinbansal1998/jenkins-cli";
 const MAX_RELEASES_TO_SCAN: u32 = 20;
+const ERROR_BODY_TIMEOUT: Duration = Duration::from_secs(3);
+const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
 
 #[track_caller]
 pub(super) fn update_failed(message: impl Into<String>, hints: impl IntoHints) -> CliError {
@@ -77,17 +79,31 @@ struct ErrorResponse {
     status: u16,
     headers: HeaderMap,
     body: String,
+    received_at: DateTime<Utc>,
+    same_origin_as_api: bool,
 }
 
 impl ErrorResponse {
-    async fn from_response(response: reqwest::Response) -> ErrorResponse {
+    async fn from_response(
+        mut response: reqwest::Response,
+        api_base: &str,
+        read_body: bool,
+    ) -> ErrorResponse {
+        let received_at = Utc::now();
         let status = response.status().as_u16();
         let headers = response.headers().clone();
-        let body = response.text().await.unwrap_or_default();
+        let same_origin_as_api = same_origin(response.url(), api_base);
+        let body = if read_body {
+            read_bounded_body(&mut response).await
+        } else {
+            String::new()
+        };
         ErrorResponse {
             status,
             headers,
             body,
+            received_at,
+            same_origin_as_api,
         }
     }
 
@@ -100,20 +116,44 @@ impl ErrorResponse {
     }
 
     fn is_rate_limit(&self) -> bool {
-        if self.status == 429 {
-            return true;
-        }
-        if self.status != 403 {
-            return false;
-        }
-        header_text(&self.headers, "x-ratelimit-remaining")
+        is_rate_limit_headers(self.status, &self.headers)
+            || (self.status == 403
+                && github_error_message(&self.body)
+                    .is_some_and(|m| m.to_ascii_lowercase().contains("rate limit")))
+    }
+}
+
+fn is_rate_limit_headers(status: u16, headers: &HeaderMap) -> bool {
+    if status == 429 {
+        return true;
+    }
+    status == 403
+        && (header_text(headers, "x-ratelimit-remaining")
             .as_deref()
             .map(str::trim)
             == Some("0")
-            || self.headers.contains_key("retry-after")
-            || github_error_message(&self.body)
-                .is_some_and(|m| m.to_ascii_lowercase().contains("rate limit"))
-    }
+            || headers.contains_key("retry-after"))
+}
+
+fn same_origin(url: &url::Url, base: &str) -> bool {
+    url::Url::parse(base).is_ok_and(|b| b.origin() == url.origin())
+}
+
+async fn read_bounded_body(response: &mut reqwest::Response) -> String {
+    let mut bytes = Vec::new();
+    let collect = async {
+        while bytes.len() < MAX_ERROR_BODY_BYTES {
+            match response.chunk().await {
+                Ok(Some(chunk)) => {
+                    let remaining = MAX_ERROR_BODY_BYTES - bytes.len();
+                    bytes.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+                }
+                Ok(None) | Err(_) => break,
+            }
+        }
+    };
+    let _ = tokio::time::timeout(ERROR_BODY_TIMEOUT, collect).await;
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 enum AuthRetryOutcome {
@@ -194,6 +234,16 @@ impl<'a> GitHub<'a> {
     }
 
     pub async fn release_by_tag(&self, tag: &str) -> Result<Release, CliError> {
+        if tag.is_empty()
+            || matches!(tag, "." | "..")
+            || tag.contains(['/', '\\', '?', '#'])
+            || tag.chars().any(char::is_whitespace)
+        {
+            return Err(update_failed(
+                format!("Invalid release tag \"{tag}\"."),
+                "Pass a plain release tag like v3.0.0.",
+            ));
+        }
         self.fetch_release(&format!("releases/tags/{tag}")).await
     }
 
@@ -283,14 +333,17 @@ impl<'a> GitHub<'a> {
         if response.status().is_success() {
             return Ok(response);
         }
-        let initial = ErrorResponse::from_response(response).await;
-        if !initial.is_rate_limit() || self.token.is_none() {
+        let skip_body = self.token.is_some()
+            && same_origin(response.url(), &self.api_base)
+            && is_rate_limit_headers(response.status().as_u16(), response.headers());
+        let initial = ErrorResponse::from_response(response, &self.api_base, !skip_body).await;
+        if !initial.same_origin_as_api || !initial.is_rate_limit() || self.token.is_none() {
             return Err(Box::new(SendFailure::Http(initial)));
         }
         match self.send_once(url, accept, apply_timeout, true).await {
             Ok(retry) if retry.status().is_success() => Ok(retry),
             Ok(retry) => {
-                let retry_err = ErrorResponse::from_response(retry).await;
+                let retry_err = ErrorResponse::from_response(retry, &self.api_base, true).await;
                 let outcome = if retry_err.is_rate_limit() {
                     AuthRetryOutcome::RateLimited(retry_err)
                 } else {
@@ -356,12 +409,12 @@ fn failure_to_cli_error(
                 .collect::<Vec<_>>(),
         ),
         SendFailure::Http(resp) if resp.is_rate_limit() => {
-            let suffix = rate_limit_reset_suffix(&resp.headers, now);
+            let suffix = rate_limit_reset_suffix(&resp, now);
             let error = update_failed(
                 format!("GitHub API rate limit exceeded while {action}{suffix}."),
                 [
                     "Unauthenticated GitHub API requests share a 60/hour per-IP limit (common on VPNs and office networks).",
-                    "Retry after the reset, or set GITHUB_TOKEN or GH_TOKEN to use an authenticated 5,000/hour limit.",
+                    "Retry after the reset, or pass GITHUB_TOKEN / GH_TOKEN (5,000/hour limit), e.g. `GITHUB_TOKEN=$(gh auth token) jenkins-cli update`.",
                 ],
             );
             with_response_detail(error, &resp)
@@ -378,7 +431,7 @@ fn failure_to_cli_error(
         }
         SendFailure::RateLimitWithTokenRetry { initial, retry } => match retry {
             AuthRetryOutcome::RateLimited(retry_resp) => {
-                let suffix = rate_limit_reset_suffix(&retry_resp.headers, now);
+                let suffix = rate_limit_reset_suffix(&retry_resp, now);
                 let error = update_failed(
                     format!("GitHub API rate limit exceeded while {action}{suffix}."),
                     [
@@ -389,7 +442,7 @@ fn failure_to_cli_error(
                 with_response_detail(error, &retry_resp)
             }
             AuthRetryOutcome::Http(retry_resp) => {
-                let suffix = rate_limit_reset_suffix(&initial.headers, now);
+                let suffix = rate_limit_reset_suffix(&initial, now);
                 let error = update_failed(
                     format!("GitHub API rate limit exceeded while {action}{suffix}."),
                     [
@@ -404,7 +457,7 @@ fn failure_to_cli_error(
                 with_response_detail(error, &retry_resp)
             }
             AuthRetryOutcome::Transport(retry_err) => {
-                let suffix = rate_limit_reset_suffix(&initial.headers, now);
+                let suffix = rate_limit_reset_suffix(&initial, now);
                 let error = update_failed(
                     format!("GitHub API rate limit exceeded while {action}{suffix}."),
                     [
@@ -431,26 +484,41 @@ fn github_error_message(body: &str) -> Option<String> {
     (!message.is_empty()).then(|| message.to_string())
 }
 
-fn rate_limit_reset_suffix(headers: &HeaderMap, now: DateTime<Utc>) -> String {
-    if let Some(secs) = header_text(headers, "retry-after")
+fn rate_limit_reset_suffix(resp: &ErrorResponse, now: DateTime<Utc>) -> String {
+    if let Some(secs) = header_text(&resp.headers, "retry-after")
         .as_deref()
         .and_then(|v| v.trim().parse::<i64>().ok())
         .filter(|&s| s > 0)
+        && let Some(delta) = TimeDelta::try_seconds(secs)
+        && let Some(reset_at) = resp.received_at.checked_add_signed(delta)
     {
-        let reset_at = now + TimeDelta::seconds(secs);
-        return format_reset_window(secs, reset_at);
+        let remaining_secs = remaining_seconds_ceil(reset_at, now);
+        return if remaining_secs > 0 {
+            format_reset_window(remaining_secs, reset_at)
+        } else {
+            String::new()
+        };
     }
-    if let Some(epoch) = header_text(headers, "x-ratelimit-reset")
+    if let Some(epoch) = header_text(&resp.headers, "x-ratelimit-reset")
         .as_deref()
         .and_then(|v| v.trim().parse::<i64>().ok())
         && let Some(reset_at) = DateTime::from_timestamp(epoch, 0)
     {
-        let remaining_secs = epoch - now.timestamp();
+        let remaining_secs = remaining_seconds_ceil(reset_at, now);
         if remaining_secs > 0 {
             return format_reset_window(remaining_secs, reset_at);
         }
     }
     String::new()
+}
+
+fn remaining_seconds_ceil(reset_at: DateTime<Utc>, now: DateTime<Utc>) -> i64 {
+    let millis = (reset_at - now).num_milliseconds();
+    if millis <= 0 {
+        0
+    } else {
+        millis.saturating_add(999) / 1000
+    }
 }
 
 fn format_reset_window(remaining_secs: i64, reset_at: DateTime<Utc>) -> String {
@@ -490,5 +558,47 @@ mod tests {
         );
         assert!(agent.contains("; arch="), "{agent}");
         assert!(user_agent("").starts_with("jenkins-cli/unknown "));
+    }
+
+    #[test]
+    fn retry_after_uses_receipt_time_and_checked_arithmetic() {
+        use chrono::TimeZone;
+        let received = Utc.with_ymd_and_hms(2026, 12, 27, 12, 0, 0).unwrap();
+        let later = Utc.with_ymd_and_hms(2026, 12, 27, 12, 1, 0).unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert("retry-after", "90".parse().unwrap());
+        let resp = ErrorResponse {
+            status: 429,
+            headers,
+            body: String::new(),
+            received_at: received,
+            same_origin_as_api: true,
+        };
+        assert_eq!(
+            rate_limit_reset_suffix(&resp, later),
+            "; resets in 30s (12:01:30 UTC)"
+        );
+
+        let fallback_reset = Utc
+            .with_ymd_and_hms(2026, 12, 27, 12, 3, 0)
+            .unwrap()
+            .timestamp();
+        let mut overflow = HeaderMap::new();
+        overflow.insert("retry-after", i64::MAX.to_string().parse().unwrap());
+        overflow.insert(
+            "x-ratelimit-reset",
+            fallback_reset.to_string().parse().unwrap(),
+        );
+        let overflow_resp = ErrorResponse {
+            status: 429,
+            headers: overflow,
+            body: String::new(),
+            received_at: received,
+            same_origin_as_api: true,
+        };
+        assert_eq!(
+            rate_limit_reset_suffix(&overflow_resp, later),
+            "; resets in 2m 0s (12:03:00 UTC)"
+        );
     }
 }

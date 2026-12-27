@@ -414,7 +414,11 @@ async fn rate_limit_403_reports_reset_window_and_token_hint() {
     assert!(error.message.ends_with(" UTC)."), "{}", error.message);
     let hints = error.hints.join("\n");
     assert!(hints.contains("60/hour"), "{hints}");
-    assert!(hints.contains("GITHUB_TOKEN or GH_TOKEN"), "{hints}");
+    assert!(
+        hints.contains("GITHUB_TOKEN=$(gh auth token) jenkins-cli update"),
+        "{hints}"
+    );
+    assert!(hints.contains("GH_TOKEN"), "{hints}");
     assert!(
         matches!(
             error.cause.as_deref(),
@@ -684,4 +688,75 @@ async fn non_rate_limit_403_keeps_http_status_message_and_records_detail_cause()
         error.cause
     );
     assert_only_repo_id_paths(&api).await;
+}
+
+#[tokio::test]
+async fn release_by_tag_rejects_path_traversal_before_calling_github() {
+    let api = MockServer::start().await;
+    let logs = TempDir::new().unwrap();
+    let logger = Logger::new(logs.path().to_path_buf(), VERSION);
+    let github = GitHub::new(&api.uri(), VERSION, None, &logger)
+        .unwrap()
+        .with_token(Some("ghp_should_never_be_sent"));
+
+    for bad in ["../user", "v1/../../user", "v1?foo=1", "v1#frag", ".."] {
+        let error = github.release_by_tag(bad).await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::UpdateFailed);
+        assert!(error.message.contains("Invalid release tag"), "{error}");
+    }
+    assert!(
+        api.received_requests().await.unwrap().is_empty(),
+        "invalid tags must never issue HTTP requests"
+    );
+}
+
+#[tokio::test]
+async fn storage_origin_429_does_not_trigger_authenticated_api_retry() {
+    let latest = recorded("release-latest");
+    let release_json = json_body(&latest);
+    let redirect = recorded("checksums-redirect");
+    let location = url::Url::parse(redirect["headers"]["location"].as_str().unwrap()).unwrap();
+    let asset = Release {
+        tag_name: release_json["tag_name"].as_str().unwrap().to_string(),
+        assets: serde_json::from_value(release_json["assets"].clone()).unwrap(),
+        prerelease: false,
+        draft: false,
+    }
+    .asset("checksums.txt")
+    .unwrap()
+    .clone();
+
+    let api = MockServer::start().await;
+    let storage = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(repo_path(&format!("releases/assets/{}", asset.id))))
+        .respond_with(
+            serve_recorded(&redirect)
+                .insert_header("location", format!("{}{}", storage.uri(), location.path())),
+        )
+        .expect(1)
+        .mount(&api)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(location.path()))
+        .respond_with(
+            ResponseTemplate::new(429)
+                .insert_header("retry-after", i64::MAX.to_string())
+                .set_body_string("storage throttled"),
+        )
+        .expect(1)
+        .mount(&storage)
+        .await;
+
+    let logs = TempDir::new().unwrap();
+    let logger = Logger::new(logs.path().to_path_buf(), VERSION);
+    let github = GitHub::new(&api.uri(), VERSION, None, &logger)
+        .unwrap()
+        .with_token(Some("ghp_should_not_retry_storage"));
+
+    let error = github.download_asset(&asset).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::UpdateFailed);
+    let api_requests = api.received_requests().await.unwrap();
+    assert_eq!(api_requests.len(), 1);
+    assert!(!api_requests[0].headers.contains_key("authorization"));
 }

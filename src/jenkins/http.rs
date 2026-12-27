@@ -697,8 +697,8 @@ impl Http {
     pub async fn http_error(&self, response: Response, context: &str) -> CliError {
         let status = response.status().as_u16();
         let headers = response.headers().clone();
-        let detail = read_error_detail_until(response, None).await;
-        if status == 403 && is_proxy_block(&headers, detail.as_deref()) {
+        let (detail, raw_body) = read_error_detail_and_raw(response, None).await;
+        if status == 403 && is_proxy_block(&headers, detail.as_deref(), raw_body.as_deref()) {
             return proxy_block_error(context, detail.as_deref());
         }
         let mut error = http_status_error(status, context, detail.as_deref());
@@ -906,7 +906,7 @@ fn is_build_resource_context(context: &str) -> bool {
     ) || context.starts_with("download artifact ")
 }
 
-fn is_proxy_block(headers: &HeaderMap, detail: Option<&str>) -> bool {
+fn is_proxy_block(headers: &HeaderMap, detail: Option<&str>, raw_body: Option<&str>) -> bool {
     if headers.contains_key("x-jenkins") {
         return false;
     }
@@ -917,26 +917,37 @@ fn is_proxy_block(headers: &HeaderMap, detail: Option<&str>) -> bool {
     {
         return true;
     }
-    let Some(detail) = detail else {
-        return false;
+    let decoded_raw = raw_body.map(decode_html_entities);
+    let matches_text = |predicate: &dyn Fn(&str) -> bool| {
+        detail
+            .map(str::to_ascii_lowercase)
+            .is_some_and(|s| predicate(&s))
+            || decoded_raw
+                .as_deref()
+                .map(str::to_ascii_lowercase)
+                .is_some_and(|s| predicate(&s))
     };
-    let lower = detail.to_ascii_lowercase();
-    if lower.contains("errors.edgesuite.net")
-        || (lower.contains("access denied") && lower.contains("reference #"))
-    {
+    if matches_text(&|lower| {
+        lower.contains("errors.edgesuite.net")
+            || (lower.contains("access denied") && lower.contains("reference #"))
+    }) {
         return true;
     }
     if headers.contains_key("cf-ray")
-        && (lower.contains("attention required")
-            || lower.contains("just a moment")
-            || lower.contains("access denied"))
+        && matches_text(&|lower| {
+            lower.contains("attention required")
+                || lower.contains("just a moment")
+                || lower.contains("access denied")
+        })
     {
         return true;
     }
-    (headers.contains_key("x-amz-cf-id") || lower.contains("cloudfront"))
-        && (lower.contains("request could not be satisfied")
-            || lower.contains("request blocked")
-            || lower.contains("access denied"))
+    (headers.contains_key("x-amz-cf-id") || matches_text(&|lower| lower.contains("cloudfront")))
+        && matches_text(&|lower| {
+            lower.contains("request could not be satisfied")
+                || lower.contains("request blocked")
+                || lower.contains("access denied")
+        })
 }
 
 fn proxy_block_error(context: &str, detail: Option<&str>) -> CliError {
@@ -1058,21 +1069,30 @@ async fn read_error_detail_until(
     response: Response,
     deadline: Option<tokio::time::Instant>,
 ) -> Option<String> {
+    read_error_detail_and_raw(response, deadline).await.0
+}
+
+async fn read_error_detail_and_raw(
+    response: Response,
+    deadline: Option<tokio::time::Instant>,
+) -> (Option<String>, Option<String>) {
     if let Some(detail) = header_text(response.headers(), "x-error")
         .filter(|s| !s.trim().is_empty())
         .map(|s| truncate_error_detail(s.trim()))
     {
-        return Some(detail);
+        return (Some(detail), None);
     }
     let ct = content_type_lower(response.headers());
     let body = match deadline {
-        Some(d) => tokio::time::timeout_at(d, response.text())
-            .await
-            .ok()?
-            .ok()?,
+        Some(d) => match tokio::time::timeout_at(d, response.text()).await {
+            Ok(Ok(text)) => text,
+            _ => return (None, None),
+        },
         None => response.text().await.unwrap_or_default(),
     };
-    error_detail_from_body(&ct, &body)
+    let detail = error_detail_from_body(&ct, &body);
+    let raw = (!body.trim().is_empty()).then_some(body);
+    (detail, raw)
 }
 
 pub fn error_detail_from_body(content_type: &str, body: &str) -> Option<String> {
@@ -1255,27 +1275,36 @@ mod tests {
     #[test]
     fn proxy_block_detection_respects_x_jenkins_and_matches_waf_signals() {
         let mut headers = HeaderMap::new();
-        assert!(!is_proxy_block(&headers, Some("Access Denied")));
+        assert!(!is_proxy_block(&headers, Some("Access Denied"), None));
         assert!(is_proxy_block(
             &headers,
-            Some("Access Denied https://errors.edgesuite.net/18.abc")
+            Some("Access Denied https://errors.edgesuite.net/18.abc"),
+            None
         ));
 
         headers.insert("server", "AkamaiGHost".parse().unwrap());
-        assert!(is_proxy_block(&headers, None));
+        assert!(is_proxy_block(&headers, None, None));
 
         headers.insert("x-jenkins", "2.479.1".parse().unwrap());
         assert!(
             !is_proxy_block(
                 &headers,
-                Some("Access Denied https://errors.edgesuite.net/18.abc")
+                Some("Access Denied https://errors.edgesuite.net/18.abc"),
+                None
             ),
             "responses carrying x-jenkins reached Jenkins"
         );
 
         let mut cf_headers = HeaderMap::new();
         cf_headers.insert("cf-mitigated", "challenge".parse().unwrap());
-        assert!(is_proxy_block(&cf_headers, None));
+        assert!(is_proxy_block(&cf_headers, None, None));
+
+        let mut cf_ray = HeaderMap::new();
+        cf_ray.insert("cf-ray", "8abc-SIN".parse().unwrap());
+        let cf_html = "<html><head><title>Attention Required</title></head><body>Sorry, you have been blocked</body></html>";
+        let detail = error_detail_from_body("text/html", cf_html);
+        assert_eq!(detail.as_deref(), Some("Sorry, you have been blocked"));
+        assert!(is_proxy_block(&cf_ray, detail.as_deref(), Some(cf_html)));
     }
 
     #[test]
