@@ -73,6 +73,32 @@ Native binaries for macOS and Linux (x64/arm64, including Linux musl) and Window
 Upgrade standalone installs with `jenkins-cli update`, or Homebrew installs with
 `brew upgrade jenkins-cli`. On Windows, download the new executable from Releases.
 
+### Verify release integrity
+
+Standalone installs (`install` and `jenkins-cli update`) verify the binary's
+SHA-256 against the release's `checksums.txt` automatically and do not require
+the GitHub CLI (`gh`).
+
+If you also want cryptographic verification of a downloaded binary, install
+[`gh`](https://cli.github.com/) (authenticated via `gh auth login` or
+`GH_TOKEN`) and verify its SLSA build provenance:
+
+```bash
+# Verify the binary was built by this repository's release workflow
+gh attestation verify jenkins-cli-linux-x64 \
+  --repo jatinbansal1998/jenkins-cli \
+  --signer-workflow jatinbansal1998/jenkins-cli/.github/workflows/release.yml
+```
+
+For releases published with GitHub Immutable Releases enabled, you can also
+verify the GitHub-signed release asset attestation:
+
+```bash
+# Applies only to releases published with Immutable Releases enabled
+gh release verify-asset v3.1.0 jenkins-cli-linux-x64 \
+  --repo jatinbansal1998/jenkins-cli
+```
+
 ## Quick start
 
 ```bash

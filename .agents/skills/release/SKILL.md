@@ -124,20 +124,33 @@ git push origin main
 git push origin "v${NEXT}"
 ```
 
-Pushing `v*` triggers `.github/workflows/release.yml`, which:
+Pushing `v*` triggers `.github/workflows/release.yml`, which runs in **Package → Validate → Attest & Publish** order:
 
 - runs tests, unless the tagged commit only bumps the version on a main commit
   that Post-merge Tests already passed
 - builds the seven platform binaries with cargo, then packages tarballs, the
-  Homebrew formula and `checksums.txt` (`bun scripts/build.ts`)
-- creates/updates the release via `softprops/action-gh-release`, latest/stable for
-  a plain tag and `prerelease: true` for a `-rc.N` tag
-- uploads artifacts and syncs the Homebrew tap when `HOMEBREW_TAP_TOKEN` is set
-  (skipped for prereleases, so the tap stays on the latest stable)
-- validates the published assets on Linux, macOS, and Windows against a real
-  Jenkins — this runs for prereleases too
+  Homebrew formula, and `checksums.txt` (`bun scripts/build.ts`) into a workflow
+  artifact (`release-dist`)
+- validates the packaged binaries on Linux, macOS, and Windows
+  (`scripts/verify-release-asset.ts` + native Jenkins integration tests) before
+  publishing anything — this runs for prereleases too
+- mints SLSA build provenance attestations (`actions/attest-build-provenance`)
+  for all 13 packaged artifacts, stages every release as a draft via
+  `softprops/action-gh-release` (`overwrite_files: false`), verifies all 13
+  uploaded asset SHA-256 digests against `dist/` before publishing (latest/stable
+  for a plain tag, `prerelease: true` for a `-rc.N` tag), and verifies the
+  published release with `gh attestation verify` (and `gh release verify-asset`
+  when Immutable Releases is enabled)
+- syncs the Homebrew tap only after publish and verification succeed, when
+  `HOMEBREW_TAP_TOKEN` is set (skipped for prereleases, so the tap stays on the
+  latest stable)
 
-Workflow auto-notes (`generate_release_notes: true`) are a placeholder — **replace** them in the next step.
+Published releases are immutable once GitHub Immutable Releases is enabled on
+the repository: assets and the release tag cannot be replaced or deleted after
+publication, so a broken release must be superseded by a new patch tag rather
+than re-uploaded. Release notes remain editable with `gh release edit` —
+workflow auto-notes (`generate_release_notes: true`) are a placeholder, so
+**replace** them in the next step.
 
 ## Step 3 — Wait for the Release workflow
 
@@ -154,12 +167,16 @@ gh release view "v${NEXT}"
 gh api repos/{owner}/{repo}/releases/latest -q '.tag_name, .prerelease'
 ```
 
-When GitHub has no macOS machine, the workflow builds the macOS files on Avrea
-after 15 minutes and publishes, but the run still ends as failed. That is
-expected if the only unsuccessful jobs are macOS ones GitHub cancelled without a
-machine; confirm the release has both `jenkins-cli-darwin-*` files.
+When GitHub has no macOS machine, the workflow builds and validates the macOS
+files on Avrea after 15 minutes and publishes, but the run still ends as failed.
+That is expected if the only unsuccessful jobs are macOS ones GitHub cancelled
+without a machine; confirm the release has both `jenkins-cli-darwin-*` files.
 
-If the workflow failed otherwise, fix and re-run; do not hand-upload binaries unless the user asks.
+If the workflow failed before publication (for example, a partial upload left a
+draft with mismatched asset digests), delete the unpublished draft release with
+`gh release delete "v${NEXT}" --yes` before rerunning; once published on an
+immutable-release repository, assets cannot be edited or hand-uploaded — cut a
+new patch tag instead.
 
 ## Step 4 — Write release notes
 
