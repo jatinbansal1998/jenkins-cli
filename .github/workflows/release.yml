@@ -15,15 +15,56 @@ permissions:
   contents: read
 
 jobs:
+  resolve:
+    name: Resolve and validate release tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      tag_name: ${{ steps.resolve.outputs.tag_name }}
+      is_prerelease: ${{ steps.resolve.outputs.is_prerelease }}
+    steps:
+      - name: Resolve and validate release tag
+        id: resolve
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG_NAME="$INPUT_TAG"
+          else
+            TAG_NAME="$GITHUB_REF_NAME"
+          fi
+
+          TAG_REGEX='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
+          if [[ ! "$TAG_NAME" =~ $TAG_REGEX ]]; then
+            echo "::error::Invalid release tag: must match ${TAG_REGEX}."
+            exit 1
+          fi
+
+          # Semver prerelease tags (v0.9.0-rc.1) publish as prereleases and skip
+          # the Homebrew tap sync; plain tags (v0.9.0) publish as latest/stable.
+          case "$TAG_NAME" in
+            *-*) IS_PRERELEASE=true ;;
+            *) IS_PRERELEASE=false ;;
+          esac
+
+          echo "tag_name=$TAG_NAME" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=$IS_PRERELEASE" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: resolve
     uses: ./.github/workflows/release-build.yml
     permissions:
       contents: read
     with:
-      ref: refs/tags/${{ inputs.tag || github.ref_name }}
+      ref: refs/tags/${{ needs.resolve.outputs.tag_name }}
 
   test:
     name: Test
+    needs: resolve
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
@@ -32,7 +73,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+          ref: refs/tags/${{ needs.resolve.outputs.tag_name }}
           persist-credentials: false
           fetch-depth: 20
 
@@ -142,8 +183,8 @@ jobs:
   # no cache steps, and everything else stays on GitHub.
   build-macos-avrea:
     name: Build missing macOS binaries on Avrea
-    needs: missing-macos
-    if: ${{ !cancelled() && needs.missing-macos.outputs.assets != '' }}
+    needs: [resolve, missing-macos]
+    if: ${{ !cancelled() && needs.resolve.result == 'success' && needs.missing-macos.outputs.assets != '' }}
     runs-on: avrea-macos-26-8-vcpu
     timeout-minutes: 10
     permissions:
@@ -151,7 +192,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+          ref: refs/tags/${{ needs.resolve.outputs.tag_name }}
           persist-credentials: false
 
       - name: Build release binaries
@@ -189,55 +230,36 @@ jobs:
 
   package:
     name: Package release artifacts
-    needs: [build, test, build-macos-avrea]
-    if: ${{ !cancelled() && needs.test.result == 'success' && (needs.build.result == 'success' || needs.build-macos-avrea.result == 'success') }}
+    needs: [resolve, build, test, build-macos-avrea]
+    if: ${{ !cancelled() && needs.resolve.result == 'success' && needs.test.result == 'success' && (needs.build.result == 'success' || needs.build-macos-avrea.result == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
+    env:
+      TAG_NAME: ${{ needs.resolve.outputs.tag_name }}
     outputs:
-      tag_name: ${{ steps.resolve_release_inputs.outputs.tag_name }}
-      is_prerelease: ${{ steps.resolve_release_inputs.outputs.is_prerelease }}
-      macos_runner: ${{ steps.resolve_release_inputs.outputs.macos_runner }}
+      macos_runner: ${{ steps.macos_runner.outputs.runner }}
     steps:
-      - name: Resolve release inputs
-        id: resolve_release_inputs
+      - name: Select macOS validation runner
+        id: macos_runner
         shell: bash
         env:
-          EVENT_NAME: ${{ github.event_name }}
-          INPUT_TAG: ${{ inputs.tag }}
           AVREA_RESULT: ${{ needs.build-macos-avrea.result }}
         run: |
           set -euo pipefail
-          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            TAG_NAME="$INPUT_TAG"
-          else
-            TAG_NAME="${GITHUB_REF_NAME}"
-          fi
-          echo "TAG_NAME=$TAG_NAME" >> "$GITHUB_ENV"
-          echo "tag_name=$TAG_NAME" >> "$GITHUB_OUTPUT"
-
-          # Semver prerelease tags (v0.9.0-rc.1) publish as prereleases and skip
-          # the Homebrew tap sync; plain tags (v0.9.0) publish as latest/stable.
-          case "$TAG_NAME" in
-            *-*) IS_PRERELEASE=true ;;
-            *) IS_PRERELEASE=false ;;
-          esac
-          echo "IS_PRERELEASE=$IS_PRERELEASE" >> "$GITHUB_ENV"
-          echo "is_prerelease=$IS_PRERELEASE" >> "$GITHUB_OUTPUT"
-
           # If GitHub had no macOS runner during build and Avrea built the macOS
           # binaries, route macOS asset validation to Avrea too so the same
           # GitHub macOS outage cannot block publication.
           if [ "$AVREA_RESULT" = "success" ]; then
-            echo "macos_runner=avrea-macos-26-8-vcpu" >> "$GITHUB_OUTPUT"
+            echo "runner=avrea-macos-26-8-vcpu" >> "$GITHUB_OUTPUT"
           else
-            echo "macos_runner=macos-latest" >> "$GITHUB_OUTPUT"
+            echo "runner=macos-latest" >> "$GITHUB_OUTPUT"
           fi
 
       - uses: actions/checkout@v7
         with:
-          ref: refs/tags/${{ env.TAG_NAME }}
+          ref: refs/tags/${{ needs.resolve.outputs.tag_name }}
           persist-credentials: false
 
       - uses: oven-sh/setup-bun@v2
@@ -259,7 +281,7 @@ jobs:
 
   validate-release-assets:
     name: Validate release asset (${{ matrix.os }})
-    needs: package
+    needs: [resolve, package]
     # The default condition skips this when any earlier job was cancelled, even
     # one Avrea made up for.
     if: ${{ !cancelled() && needs.package.result == 'success' }}
@@ -272,11 +294,11 @@ jobs:
     runs-on: ${{ matrix.os == 'macos-latest' && needs.package.outputs.macos_runner || matrix.os }}
     timeout-minutes: 40
     env:
-      TAG_NAME: ${{ needs.package.outputs.tag_name }}
+      TAG_NAME: ${{ needs.resolve.outputs.tag_name }}
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: refs/tags/${{ needs.package.outputs.tag_name }}
+          ref: refs/tags/${{ needs.resolve.outputs.tag_name }}
           persist-credentials: false
 
       - uses: actions/download-artifact@v8
@@ -312,23 +334,22 @@ jobs:
 
   publish:
     name: Attest and publish release
-    needs: [package, validate-release-assets]
+    needs: [resolve, package, validate-release-assets]
     # The default condition skips this when any earlier job was cancelled, even
     # one Avrea made up for.
     if: ${{ !cancelled() && needs.package.result == 'success' && needs.validate-release-assets.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     concurrency:
-      group: publish-release-${{ needs.package.outputs.tag_name }}
+      group: publish-release-${{ needs.resolve.outputs.tag_name }}
       cancel-in-progress: false
     permissions:
       contents: write
       id-token: write
       attestations: write
     env:
-      TAG_NAME: ${{ needs.package.outputs.tag_name }}
-      IS_PRERELEASE: ${{ needs.package.outputs.is_prerelease }}
-      HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+      TAG_NAME: ${{ needs.resolve.outputs.tag_name }}
+      IS_PRERELEASE: ${{ needs.resolve.outputs.is_prerelease }}
     steps:
       - uses: actions/download-artifact@v8
         with:
@@ -457,17 +478,42 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
           fi
 
+  sync-homebrew-tap:
+    name: Sync Homebrew tap
+    needs: [resolve, publish]
+    # The default condition skips this when any earlier job was cancelled, even
+    # one Avrea made up for. Prerelease tags stay off the Homebrew tap.
+    if: ${{ !cancelled() && needs.publish.result == 'success' && needs.resolve.outputs.is_prerelease != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: sync-homebrew-tap
+      cancel-in-progress: false
+    permissions: {}
+    env:
+      TAG_NAME: ${{ needs.resolve.outputs.tag_name }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-dist
+          path: dist
+
       - name: Sync Homebrew tap
-        if: ${{ env.HOMEBREW_TAP_TOKEN != '' && env.IS_PRERELEASE != 'true' }}
         id: sync_tap
         shell: bash
         env:
-          GH_TOKEN: ${{ env.HOMEBREW_TAP_TOKEN }}
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
         run: |
           set -euo pipefail
+          if [ -z "${GH_TOKEN:-}" ]; then
+            echo "status=skipped_no_token" >> "$GITHUB_OUTPUT"
+            echo "HOMEBREW_TAP_TOKEN is not set; skipping Homebrew tap sync."
+            exit 0
+          fi
 
+          gh auth setup-git --hostname github.com
           git clone --depth 1 \
-            "https://x-access-token:${GH_TOKEN}@github.com/jatinbansal1998/homebrew-tap.git" \
+            "https://github.com/jatinbansal1998/homebrew-tap.git" \
             tap-repo
 
           mkdir -p tap-repo/Formula
@@ -476,6 +522,7 @@ jobs:
           cd tap-repo
           git add Formula/jenkins-cli.rb
           if git diff --cached --quiet -- Formula/jenkins-cli.rb; then
+            echo "status=unchanged" >> "$GITHUB_OUTPUT"
             echo "No formula changes; skipping."
             exit 0
           fi
@@ -484,25 +531,34 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -m "jenkins-cli ${TAG_NAME}"
           git push origin HEAD:main
+          echo "status=synced" >> "$GITHUB_OUTPUT"
 
       - name: Summarize tap sync
         if: always()
         shell: bash
         env:
           TAP_SYNC_OUTCOME: ${{ steps.sync_tap.outcome }}
+          TAP_SYNC_STATUS: ${{ steps.sync_tap.outputs.status }}
         run: |
           {
             echo "## Homebrew tap sync"
             echo ""
-            if [ "${IS_PRERELEASE:-false}" = "true" ]; then
-              echo "Skipped: \`$TAG_NAME\` is a prerelease; the tap stays on the latest stable release."
-            elif [ -z "${HOMEBREW_TAP_TOKEN:-}" ]; then
-              echo "Skipped: \`HOMEBREW_TAP_TOKEN\` is not set."
-            elif [ "$TAP_SYNC_OUTCOME" = "success" ]; then
-              echo "Success: \`Formula/jenkins-cli.rb\` synced to \`jatinbansal1998/homebrew-tap\`."
-            elif [ "$TAP_SYNC_OUTCOME" = "skipped" ]; then
-              echo "Skipped by workflow condition."
-            else
-              echo "Failed: tap sync step outcome was \`$TAP_SYNC_OUTCOME\`."
-            fi
+            case "${TAP_SYNC_STATUS:-}" in
+              synced)
+                echo "Success: \`Formula/jenkins-cli.rb\` synced to \`jatinbansal1998/homebrew-tap\`."
+                ;;
+              unchanged)
+                echo "Skipped: \`Formula/jenkins-cli.rb\` already matched \`${TAG_NAME}\`."
+                ;;
+              skipped_no_token)
+                echo "Skipped: \`HOMEBREW_TAP_TOKEN\` is not set."
+                ;;
+              *)
+                if [ "$TAP_SYNC_OUTCOME" = "skipped" ]; then
+                  echo "Skipped by workflow condition."
+                else
+                  echo "Failed: tap sync step outcome was \`$TAP_SYNC_OUTCOME\`."
+                fi
+                ;;
+            esac
           } >> "$GITHUB_STEP_SUMMARY"
