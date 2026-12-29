@@ -1,12 +1,14 @@
 #!/usr/bin/env bun
 
 /**
- * Downloads this runner's asset from release TAG_NAME, checks it against the
- * release's checksums.txt, and checks that it runs and reports the Cargo.toml
- * version for its target. On CI it writes JENKINS_INTEGRATION_CLI_PATH to
- * GITHUB_ENV, so the integration step tests exactly the published file.
+ * Verifies this runner's release asset from a local directory
+ * (RELEASE_ASSETS_DIR) or downloaded from release TAG_NAME: checks it against
+ * checksums.txt, verifies it runs and reports the Cargo.toml version for its
+ * target, and checks --help. On CI it writes JENKINS_INTEGRATION_CLI_PATH to
+ * GITHUB_ENV, so the integration step tests exactly the verified file.
  *
  * Usage:
+ *   RELEASE_ASSETS_DIR=./dist bun scripts/verify-release-asset.ts
  *   TAG_NAME=v2.0.0 bun scripts/verify-release-asset.ts
  */
 
@@ -41,8 +43,13 @@ function run(command: string[]): string {
 }
 
 async function main(): Promise<void> {
+  const assetsDir = process.env.RELEASE_ASSETS_DIR?.trim();
   const tag = process.env.TAG_NAME?.trim();
-  if (!tag) throw new Error("TAG_NAME is required, e.g. TAG_NAME=v2.0.0.");
+  if (!assetsDir && !tag) {
+    throw new Error(
+      "RELEASE_ASSETS_DIR or TAG_NAME is required, e.g. RELEASE_ASSETS_DIR=./dist or TAG_NAME=v2.0.0.",
+    );
+  }
   const asset = ASSETS[`${process.platform}-${process.arch}`];
   if (!asset) {
     throw new Error(
@@ -50,26 +57,39 @@ async function main(): Promise<void> {
     );
   }
 
-  const directory = await mkdtemp(
-    join(process.env.RUNNER_TEMP ?? tmpdir(), "release-assets-"),
-  );
-  const repository = process.env.GITHUB_REPOSITORY;
-  run([
-    "gh",
-    "release",
-    "download",
-    tag,
-    ...(repository ? ["--repo", repository] : []),
-    "--pattern",
-    asset.name,
-    "--pattern",
-    "checksums.txt",
-    "--dir",
-    directory,
-  ]);
+  let directory: string;
+  if (assetsDir) {
+    directory = resolve(assetsDir);
+  } else {
+    directory = await mkdtemp(
+      join(process.env.RUNNER_TEMP ?? tmpdir(), "release-assets-"),
+    );
+    const repository = process.env.GITHUB_REPOSITORY;
+    run([
+      "gh",
+      "release",
+      "download",
+      tag!,
+      ...(repository ? ["--repo", repository] : []),
+      "--pattern",
+      asset.name,
+      "--pattern",
+      "checksums.txt",
+      "--dir",
+      directory,
+    ]);
+  }
 
   const cliPath = join(directory, asset.name);
-  const checksums = await Bun.file(join(directory, "checksums.txt")).text();
+  const checksumsPath = join(directory, "checksums.txt");
+  if (!(await Bun.file(checksumsPath).exists())) {
+    throw new Error(`Missing checksums.txt in ${directory}.`);
+  }
+  if (!(await Bun.file(cliPath).exists())) {
+    throw new Error(`Missing ${asset.name} in ${directory}.`);
+  }
+
+  const checksums = await Bun.file(checksumsPath).text();
   const expected = checksums
     .split("\n")
     .map((line) => line.trim().match(/^([0-9a-f]{64}) {2}(.+)$/i))
@@ -107,7 +127,8 @@ async function main(): Promise<void> {
       `JENKINS_INTEGRATION_CLI_PATH=${cliPath}\n`,
     );
   }
-  console.log(`Verified ${asset.name} from ${tag}: ${cliPath}`);
+  const source = tag ? `${tag} (${directory})` : directory;
+  console.log(`Verified ${asset.name} from ${source}: ${cliPath}`);
 }
 
 try {

@@ -150,10 +150,13 @@ jobs:
         include:
           - os: ubuntu-latest
             asset: jenkins-cli-linux-x64
+            v111_sha256: fda599c2a2ccba00a2d772a62bf1edcfdeb3ec81d1b14f121af27c0f596669de
           - os: macos-latest
             asset: jenkins-cli-darwin-arm64
+            v111_sha256: f598239442d4b107e2fb778565b0bb4fa544e9e9500529962356d1cdbda15e8f
           - os: windows-latest
             asset: jenkins-cli-windows-x64.exe
+            v111_sha256: 7aaba070ed103e63a7e810ba54674a992ae2543df414b8bad39693b696531fed
     runs-on: ${{ matrix.os == 'macos-latest' && github.event_name == 'pull_request' && vars.MACOS_RUNNER || matrix.os }}
     timeout-minutes: 25
     steps:
@@ -197,12 +200,22 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          ASSET: ${{ matrix.asset }}
+          EXPECTED_SHA256: ${{ matrix.v111_sha256 }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/old-cli"
-          gh release download v1.1.1 --repo "$GITHUB_REPOSITORY" --pattern "${{ matrix.asset }}" --dir "$RUNNER_TEMP/old-cli"
-          chmod +x "$RUNNER_TEMP/old-cli/${{ matrix.asset }}"
-          "$RUNNER_TEMP/old-cli/${{ matrix.asset }}" --version
+          gh release download v1.1.1 --repo "$GITHUB_REPOSITORY" --pattern "$ASSET" --dir "$RUNNER_TEMP/old-cli"
+          (
+            cd "$RUNNER_TEMP/old-cli"
+            if command -v sha256sum >/dev/null 2>&1; then
+              printf '%s  %s\n' "$EXPECTED_SHA256" "$ASSET" | sha256sum -c -
+            else
+              printf '%s  %s\n' "$EXPECTED_SHA256" "$ASSET" | shasum -a 256 -c -
+            fi
+          )
+          chmod +x "$RUNNER_TEMP/old-cli/$ASSET"
+          "$RUNNER_TEMP/old-cli/$ASSET" --version
 
       - name: Store with 1.1.1, read with the Rust build (Linux)
         if: runner.os == 'Linux'
