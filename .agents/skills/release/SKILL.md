@@ -135,12 +135,12 @@ Pushing `v*` triggers `.github/workflows/release.yml`, which runs in **Package �
   (`scripts/verify-release-asset.ts` + native Jenkins integration tests) before
   publishing anything — this runs for prereleases too
 - mints SLSA build provenance attestations (`actions/attest-build-provenance`)
-  for all 13 packaged artifacts, publishes the GitHub Release via
-  `softprops/action-gh-release` (`overwrite_files: false`; latest/stable for a
-  plain tag and `prerelease: true` for a `-rc.N` tag, staged as a draft until
-  all assets are uploaded), and verifies the published release with
-  `gh attestation verify` (and `gh release verify-asset` when Immutable Releases
-  is enabled)
+  for all 13 packaged artifacts, stages every release as a draft via
+  `softprops/action-gh-release` (`overwrite_files: false`), verifies all 13
+  uploaded asset SHA-256 digests against `dist/` before publishing (latest/stable
+  for a plain tag, `prerelease: true` for a `-rc.N` tag), and verifies the
+  published release with `gh attestation verify` (and `gh release verify-asset`
+  when Immutable Releases is enabled)
 - syncs the Homebrew tap only after publish and verification succeed, when
   `HOMEBREW_TAP_TOKEN` is set (skipped for prereleases, so the tap stays on the
   latest stable)
@@ -167,12 +167,14 @@ gh release view "v${NEXT}"
 gh api repos/{owner}/{repo}/releases/latest -q '.tag_name, .prerelease'
 ```
 
-When GitHub has no macOS machine, the workflow builds the macOS files on Avrea
-after 15 minutes and publishes, but the run still ends as failed. That is
-expected if the only unsuccessful jobs are macOS ones GitHub cancelled without a
-machine; confirm the release has both `jenkins-cli-darwin-*` files.
+When GitHub has no macOS machine, the workflow builds and validates the macOS
+files on Avrea after 15 minutes and publishes, but the run still ends as failed.
+That is expected if the only unsuccessful jobs are macOS ones GitHub cancelled
+without a machine; confirm the release has both `jenkins-cli-darwin-*` files.
 
-If the workflow failed before publication, fix and re-run; once published on an
+If the workflow failed before publication (for example, a partial upload left a
+draft with mismatched asset digests), delete the unpublished draft release with
+`gh release delete "v${NEXT}" --yes` before rerunning; once published on an
 immutable-release repository, assets cannot be edited or hand-uploaded — cut a
 new patch tag instead.
 

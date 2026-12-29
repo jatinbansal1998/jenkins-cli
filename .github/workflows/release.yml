@@ -198,6 +198,7 @@ jobs:
     outputs:
       tag_name: ${{ steps.resolve_release_inputs.outputs.tag_name }}
       is_prerelease: ${{ steps.resolve_release_inputs.outputs.is_prerelease }}
+      macos_runner: ${{ steps.resolve_release_inputs.outputs.macos_runner }}
     steps:
       - name: Resolve release inputs
         id: resolve_release_inputs
@@ -205,6 +206,7 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           INPUT_TAG: ${{ inputs.tag }}
+          AVREA_RESULT: ${{ needs.build-macos-avrea.result }}
         run: |
           set -euo pipefail
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
@@ -223,6 +225,15 @@ jobs:
           esac
           echo "IS_PRERELEASE=$IS_PRERELEASE" >> "$GITHUB_ENV"
           echo "is_prerelease=$IS_PRERELEASE" >> "$GITHUB_OUTPUT"
+
+          # If GitHub had no macOS runner during build and Avrea built the macOS
+          # binaries, route macOS asset validation to Avrea too so the same
+          # GitHub macOS outage cannot block publication.
+          if [ "$AVREA_RESULT" = "success" ]; then
+            echo "macos_runner=avrea-macos-26-8-vcpu" >> "$GITHUB_OUTPUT"
+          else
+            echo "macos_runner=macos-latest" >> "$GITHUB_OUTPUT"
+          fi
 
       - uses: actions/checkout@v7
         with:
@@ -258,7 +269,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-latest' && needs.package.outputs.macos_runner || matrix.os }}
     timeout-minutes: 40
     env:
       TAG_NAME: ${{ needs.package.outputs.tag_name }}
@@ -329,20 +340,21 @@ jobs:
         with:
           subject-path: dist/*
 
-      # Standard releases stage as a draft until all assets are uploaded and
-      # verified; prereleases stay published by default in action-gh-release v3,
-      # which would fail asset uploads once Immutable Releases is enabled.
-      # Stage prereleases as a draft too, then publish in the next step.
-      - name: Create Release
+      # Stage every release (stable and prerelease) as a draft until all 13
+      # assets are uploaded and verified against dist/. This keeps prereleases
+      # compatible with Immutable Releases (action-gh-release v3 publishes
+      # prereleases immediately by default) and prevents locking a release with
+      # stale assets retained across a rerun (overwrite_files: false).
+      - name: Create draft release and upload assets
+        id: create_release
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ env.TAG_NAME }}
           generate_release_notes: true
           overwrite_files: false
           fail_on_unmatched_files: true
-          draft: ${{ env.IS_PRERELEASE == 'true' }}
+          draft: true
           prerelease: ${{ env.IS_PRERELEASE == 'true' }}
-          make_latest: ${{ env.IS_PRERELEASE != 'true' }}
           files: |
             dist/jenkins-cli-linux-x64
             dist/jenkins-cli-linux-x64-musl
@@ -360,13 +372,43 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Publish prerelease draft
-        if: ${{ env.IS_PRERELEASE == 'true' }}
+      - name: Verify draft release assets before publishing
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ steps.create_release.outputs.id }}
+        run: |
+          set -euo pipefail
+          assets_json="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}/assets?per_page=100" | jq -s 'add')"
+          mismatches=0
+          expected_count=0
+          for file in dist/*; do
+            expected_count=$((expected_count + 1))
+            name="$(basename "$file")"
+            expected="sha256:$(sha256sum "$file" | awk '{print $1}')"
+            actual="$(printf '%s' "$assets_json" | jq -r --arg name "$name" 'map(select(.name == $name)) | if length == 1 then .[0].digest // "" else "" end')"
+            if [ "$actual" != "$expected" ]; then
+              echo "::error::Release asset ${name} digest mismatch (expected ${expected}, found ${actual:-missing})."
+              mismatches=$((mismatches + 1))
+            fi
+          done
+          actual_count="$(printf '%s' "$assets_json" | jq 'length')"
+          if [ "$actual_count" -ne "$expected_count" ]; then
+            echo "::error::Release ${TAG_NAME} has ${actual_count} assets, expected ${expected_count}."
+            mismatches=$((mismatches + 1))
+          fi
+          if [ "$mismatches" -gt 0 ]; then
+            echo "Delete the stale draft release (gh release delete ${TAG_NAME} --repo ${GITHUB_REPOSITORY} --yes) and rerun the workflow." >&2
+            exit 1
+          fi
+
+      - name: Publish release
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ env.TAG_NAME }}
           draft: false
-          prerelease: true
+          prerelease: ${{ env.IS_PRERELEASE == 'true' }}
+          make_latest: ${{ env.IS_PRERELEASE != 'true' }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 

@@ -81,16 +81,20 @@ the GitHub CLI (`gh`).
 
 If you also want cryptographic verification of a downloaded binary, install
 [`gh`](https://cli.github.com/) (authenticated via `gh auth login` or
-`GH_TOKEN`) and verify its SLSA build provenance and immutable release
-attestation:
+`GH_TOKEN`) and verify its SLSA build provenance:
 
 ```bash
 # Verify the binary was built by this repository's release workflow
 gh attestation verify jenkins-cli-linux-x64 \
   --repo jatinbansal1998/jenkins-cli \
   --signer-workflow jatinbansal1998/jenkins-cli/.github/workflows/release.yml
+```
 
-# Verify the binary matches the immutable GitHub Release for a tag
+For releases published with GitHub Immutable Releases enabled, you can also
+verify the GitHub-signed release asset attestation:
+
+```bash
+# Applies only to releases published with Immutable Releases enabled
 gh release verify-asset v3.1.0 jenkins-cli-linux-x64 \
   --repo jatinbansal1998/jenkins-cli
 ```
