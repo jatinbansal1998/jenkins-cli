@@ -2,6 +2,10 @@ import { describe, expect, test } from "bun:test";
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import {
+  INTEGRATION_SHARDS,
+  selectShardTests,
+} from "../scripts/test-jenkins-integration";
+import {
   CONTRACT_MUTATIONS,
   NETWORK_MUTATIONS,
 } from "../scripts/test-mutation";
@@ -116,6 +120,28 @@ describe("integration suite and mutation canary invariants", () => {
       (name) => !runnerSources.includes(`"tests/integration/${name}"`),
     );
     expect(unregistered).toEqual([]);
+  });
+
+  test("selectShardTests accepts single and comma-separated shards and rejects invalid input", () => {
+    expect(selectShardTests("1")).toEqual([...INTEGRATION_SHARDS[0]!]);
+    const halfA = selectShardTests("2,3");
+    const halfB = selectShardTests("1,4");
+    expect(halfA).toEqual([
+      ...INTEGRATION_SHARDS[1]!,
+      ...INTEGRATION_SHARDS[2]!,
+    ]);
+    expect(halfB).toEqual([
+      ...INTEGRATION_SHARDS[0]!,
+      ...INTEGRATION_SHARDS[3]!,
+    ]);
+    expect(halfA[0]).toBe("tests/integration/jenkins.test.ts");
+    expect([...halfA, ...halfB].toSorted()).toEqual(
+      INTEGRATION_SHARDS.flat().toSorted(),
+    );
+
+    for (const invalid of ["", "0", "5", "1,5", "1,", "foo", "2,2"]) {
+      expect(() => selectShardTests(invalid)).toThrow(/--shard/);
+    }
   });
 
   test("every contract and network mutation canary snippet matches its target file once", async () => {

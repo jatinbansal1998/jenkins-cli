@@ -37,10 +37,11 @@ const benchMode = process.argv.includes("--bench");
 const networkOnly = process.argv.includes("--network");
 const buildErrorsOnly = process.argv.includes("--build-errors");
 const shardArgument = readArgumentValue("--shard");
-// CI runs each shard as its own job against its own controller. Order inside a
-// shard matters: jenkins.test.ts checks for an idle controller early on, so a
-// suite that leaves builds queued or running goes last in its shard.
-const INTEGRATION_SHARDS = [
+// CI runs each shard (or comma-separated group of shards) against its own
+// controller. Order inside a shard matters: jenkins.test.ts checks for an idle
+// controller early on, so a suite that leaves builds queued or running goes
+// last in its shard.
+export const INTEGRATION_SHARDS: readonly (readonly string[])[] = [
   ["tests/integration/jenkins-pipelines.test.ts"],
   [
     "tests/integration/jenkins.test.ts",
@@ -84,10 +85,8 @@ const fixtureDir = join(root, "tests", "integration", "jenkins");
 const fixtureSource = join(fixtureDir, "init.groovy");
 const containerName = `jenkins-cli-integration-${process.pid}-${Date.now()}`;
 const image = `jenkins-cli-integration:${process.pid}-${Date.now()}`;
-const runtimeDir = await mkdtemp(
-  join(tmpdir(), "jenkins-cli-integration-runtime-"),
-);
 
+let runtimeDir = "";
 let containerStarted = false;
 let containerLaunch: Promise<string> | undefined;
 let imageBuilt = false;
@@ -107,195 +106,210 @@ function readArgumentValue(name: string): string | undefined {
   return value;
 }
 
-// A timeout or Ctrl-C must still remove the container.
-for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
-  process.on(signal, () => {
-    void cleanUp().finally(() => process.exit(128 + constants.signals[signal]));
-  });
-}
-try {
-  if (
-    loadMode &&
-    (benchMode || mutationMode || buildErrorsOnly || networkOnly)
-  ) {
-    throw new Error("--load cannot be combined with other test modes.");
-  }
-  if (benchMode && (mutationMode || buildErrorsOnly || networkOnly)) {
-    throw new Error("--bench cannot be combined with other test modes.");
-  }
-  if (
-    shardArgument &&
-    (loadMode || benchMode || networkOnly || buildErrorsOnly || mutationOnly)
-  ) {
-    throw new Error(
-      "--shard selects part of the full suite and cannot be combined with --load, --bench, --network, --build-errors, or --mutation-only.",
-    );
-  }
-  const integrationTests = selectIntegrationTests();
-  if (loadMode) loadSettings(process.env);
-  if (benchMode) benchSettings(process.env);
-  if (process.platform === "linux" && !Bun.which("strace")) {
-    throw new Error(
-      "Jenkins integration requires strace for outbound connection auditing.",
-    );
-  }
-  if (externalCliPath && !(await Bun.file(cliPath).exists())) {
-    throw new Error(`JENKINS_INTEGRATION_CLI_PATH does not exist: ${cliPath}`);
-  }
-  if (process.platform !== "win32") {
-    await chmod(runtimeDir, 0o777);
-  }
-  const fixture = await prepareIntegrationFixture();
-  console.log(
-    `Starting Jenkins integration controller in ${nativeMode ? "native WAR" : "Docker"} mode...`,
-  );
-  let jenkinsUrl: string;
-  if (nativeMode) {
-    const native = await startNativeJenkins(fixture);
-    nativeProcess = native.process;
-    jenkinsUrl = native.jenkinsUrl;
-  } else {
-    await runChecked(["docker", "info"], {
-      failureMessage:
-        "Docker is required for Jenkins integration tests. Start Docker and try again.",
+async function main(): Promise<void> {
+  // A timeout or Ctrl-C must still remove the container.
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
+    process.on(signal, () => {
+      void cleanUp().finally(() =>
+        process.exit(128 + constants.signals[signal]),
+      );
     });
-    await runChecked(
-      [
-        "docker",
-        "build",
-        "--build-arg",
-        `JENKINS_BASE_IMAGE=${baseImage}`,
-        "--file",
-        join(fixtureDir, "Dockerfile"),
-        "--tag",
-        image,
-        fixtureDir,
-      ],
-      { inherit: true },
-    );
-    imageBuilt = true;
-    // A signal during `docker run` must still remove the container, so the
-    // launch runs outside the signalled process group and cleanup awaits it.
-    containerStarted = true;
-    containerLaunch = runChecked(
-      [
-        "docker",
-        "run",
-        "--detach",
-        "--rm",
-        "--name",
-        containerName,
-        "--publish",
-        "127.0.0.1::8080",
-        "--memory",
-        JENKINS_CONTAINER_MEMORY,
-        "--memory-swap",
-        JENKINS_CONTAINER_MEMORY,
-        "--tmpfs",
-        "/var/jenkins_home:rw,uid=1000,gid=1000",
-        "--env",
-        `JAVA_OPTS=${JENKINS_MAX_HEAP} -Djenkins.install.runSetupWizard=false -Dhudson.plugins.git.GitSCM.ALLOW_LOCAL_CHECKOUT=true`,
-        "--env",
-        "JENKINS_OPTS=--prefix=/jenkins",
-        "--env",
-        "JENKINS_INTEGRATION_RUNTIME_DIR=/run/jenkins-cli-integration",
-        "--mount",
-        `type=bind,source=${fixture},target=/usr/share/jenkins/ref/init.groovy.d/01-integration.groovy,readonly`,
-        "--mount",
-        `type=bind,source=${runtimeDir},target=/run/jenkins-cli-integration`,
-        image,
-      ],
-      { detached: true },
-    );
-    await containerLaunch;
-
-    const portOutput = await runChecked([
-      "docker",
-      "port",
-      containerName,
-      "8080/tcp",
-    ]);
-    const port = portOutput.trim().match(/:(\d+)$/)?.[1];
-    if (!port) {
+  }
+  try {
+    if (
+      loadMode &&
+      (benchMode || mutationMode || buildErrorsOnly || networkOnly)
+    ) {
+      throw new Error("--load cannot be combined with other test modes.");
+    }
+    if (benchMode && (mutationMode || buildErrorsOnly || networkOnly)) {
+      throw new Error("--bench cannot be combined with other test modes.");
+    }
+    if (
+      shardArgument &&
+      (loadMode || benchMode || networkOnly || buildErrorsOnly || mutationOnly)
+    ) {
       throw new Error(
-        `Could not determine the Jenkins port from: ${portOutput}`,
+        "--shard selects part of the full suite and cannot be combined with --load, --bench, --network, --build-errors, or --mutation-only.",
       );
     }
-    jenkinsUrl = `http://127.0.0.1:${port}/jenkins`;
-  }
+    const integrationTests = selectIntegrationTests();
+    if (loadMode) loadSettings(process.env);
+    if (benchMode) benchSettings(process.env);
+    if (process.platform === "linux" && !Bun.which("strace")) {
+      throw new Error(
+        "Jenkins integration requires strace for outbound connection auditing.",
+      );
+    }
+    if (externalCliPath && !(await Bun.file(cliPath).exists())) {
+      throw new Error(
+        `JENKINS_INTEGRATION_CLI_PATH does not exist: ${cliPath}`,
+      );
+    }
+    runtimeDir = await mkdtemp(
+      join(tmpdir(), "jenkins-cli-integration-runtime-"),
+    );
+    if (process.platform !== "win32") {
+      await chmod(runtimeDir, 0o777);
+    }
+    const fixture = await prepareIntegrationFixture();
+    console.log(
+      `Starting Jenkins integration controller in ${nativeMode ? "native WAR" : "Docker"} mode...`,
+    );
+    let jenkinsUrl: string;
+    if (nativeMode) {
+      const native = await startNativeJenkins(fixture);
+      nativeProcess = native.process;
+      jenkinsUrl = native.jenkinsUrl;
+    } else {
+      await runChecked(["docker", "info"], {
+        failureMessage:
+          "Docker is required for Jenkins integration tests. Start Docker and try again.",
+      });
+      await runChecked(
+        [
+          "docker",
+          "build",
+          "--build-arg",
+          `JENKINS_BASE_IMAGE=${baseImage}`,
+          "--file",
+          join(fixtureDir, "Dockerfile"),
+          "--tag",
+          image,
+          fixtureDir,
+        ],
+        { inherit: true },
+      );
+      imageBuilt = true;
+      // A signal during `docker run` must still remove the container, so the
+      // launch runs outside the signalled process group and cleanup awaits it.
+      containerStarted = true;
+      containerLaunch = runChecked(
+        [
+          "docker",
+          "run",
+          "--detach",
+          "--rm",
+          "--name",
+          containerName,
+          "--publish",
+          "127.0.0.1::8080",
+          "--memory",
+          JENKINS_CONTAINER_MEMORY,
+          "--memory-swap",
+          JENKINS_CONTAINER_MEMORY,
+          "--tmpfs",
+          "/var/jenkins_home:rw,uid=1000,gid=1000",
+          "--env",
+          `JAVA_OPTS=${JENKINS_MAX_HEAP} -Djenkins.install.runSetupWizard=false -Dhudson.plugins.git.GitSCM.ALLOW_LOCAL_CHECKOUT=true`,
+          "--env",
+          "JENKINS_OPTS=--prefix=/jenkins",
+          "--env",
+          "JENKINS_INTEGRATION_RUNTIME_DIR=/run/jenkins-cli-integration",
+          "--mount",
+          `type=bind,source=${fixture},target=/usr/share/jenkins/ref/init.groovy.d/01-integration.groovy,readonly`,
+          "--mount",
+          `type=bind,source=${runtimeDir},target=/run/jenkins-cli-integration`,
+          image,
+        ],
+        { detached: true },
+      );
+      await containerLaunch;
 
-  const adminTokenFile = join(runtimeDir, "admin-api-token");
-  const readerTokenFile = join(runtimeDir, "reader-api-token");
-  const adminToken = await waitForJenkins(jenkinsUrl, adminTokenFile, {
-    checkDockerContainer: !nativeMode,
-  });
-  const readerToken = await waitForToken(readerTokenFile);
+      const portOutput = await runChecked([
+        "docker",
+        "port",
+        containerName,
+        "8080/tcp",
+      ]);
+      const port = portOutput.trim().match(/:(\d+)$/)?.[1];
+      if (!port) {
+        throw new Error(
+          `Could not determine the Jenkins port from: ${portOutput}`,
+        );
+      }
+      jenkinsUrl = `http://127.0.0.1:${port}/jenkins`;
+    }
 
-  console.log(`Jenkins integration controller ready at ${jenkinsUrl}`);
-  if (externalCliPath) {
-    console.log(`Testing external Jenkins CLI executable at ${cliPath}`);
-  } else {
-    await runChecked(["cargo", "build", "--release", "--locked"], {
-      cwd: root,
-      inherit: true,
+    const adminTokenFile = join(runtimeDir, "admin-api-token");
+    const readerTokenFile = join(runtimeDir, "reader-api-token");
+    const adminToken = await waitForJenkins(jenkinsUrl, adminTokenFile, {
+      checkDockerContainer: !nativeMode,
     });
-  }
-  const artifactDir = join(
-    root,
-    "test-artifacts",
-    `jenkins-${Date.now()}-${process.pid}`,
-  );
-  await mkdir(artifactDir, { recursive: true });
-  const toxiproxyUrl = integrationTests.includes(NETWORK_TESTS)
-    ? await startToxiproxy()
-    : undefined;
-  console.log(`Jenkins test artifacts: ${artifactDir}`);
-  const integrationEnv = {
-    ...process.env,
-    JENKINS_INTEGRATION_CLI_PATH: cliPath,
-    JENKINS_INTEGRATION_URL: jenkinsUrl,
-    JENKINS_INTEGRATION_RUNTIME_DIR: runtimeDir,
-    JENKINS_INTEGRATION_USER: "integration-test",
-    JENKINS_INTEGRATION_TOKEN: adminToken,
-    JENKINS_INTEGRATION_READER_USER: "integration-reader",
-    JENKINS_INTEGRATION_READER_TOKEN: readerToken,
-    JENKINS_INTEGRATION_TOXIPROXY_URL: toxiproxyUrl,
-    JENKINS_INTEGRATION_ARTIFACT_DIR: artifactDir,
-    JENKINS_INTEGRATION_AUDIT_DIR:
-      process.platform === "linux"
-        ? join(artifactDir, "connections")
+    const readerToken = await waitForToken(readerTokenFile);
+
+    console.log(`Jenkins integration controller ready at ${jenkinsUrl}`);
+    if (externalCliPath) {
+      console.log(`Testing external Jenkins CLI executable at ${cliPath}`);
+    } else {
+      await runChecked(["cargo", "build", "--release", "--locked"], {
+        cwd: root,
+        inherit: true,
+      });
+    }
+    const artifactDir = join(
+      root,
+      "test-artifacts",
+      `jenkins-${Date.now()}-${process.pid}`,
+    );
+    await mkdir(artifactDir, { recursive: true });
+    const toxiproxyUrl = integrationTests.includes(NETWORK_TESTS)
+      ? await startToxiproxy()
+      : undefined;
+    console.log(`Jenkins test artifacts: ${artifactDir}`);
+    const integrationEnv = {
+      ...process.env,
+      JENKINS_INTEGRATION_CLI_PATH: cliPath,
+      JENKINS_INTEGRATION_URL: jenkinsUrl,
+      JENKINS_INTEGRATION_RUNTIME_DIR: runtimeDir,
+      JENKINS_INTEGRATION_USER: "integration-test",
+      JENKINS_INTEGRATION_TOKEN: adminToken,
+      JENKINS_INTEGRATION_READER_USER: "integration-reader",
+      JENKINS_INTEGRATION_READER_TOKEN: readerToken,
+      JENKINS_INTEGRATION_TOXIPROXY_URL: toxiproxyUrl,
+      JENKINS_INTEGRATION_ARTIFACT_DIR: artifactDir,
+      JENKINS_INTEGRATION_AUDIT_DIR:
+        process.platform === "linux"
+          ? join(artifactDir, "connections")
+          : undefined,
+      JENKINS_INTEGRATION_CONTAINER: containerStarted
+        ? containerName
         : undefined,
-    JENKINS_INTEGRATION_CONTAINER: containerStarted ? containerName : undefined,
-    JENKINS_INTEGRATION_LOAD: loadMode ? "1" : undefined,
-    JENKINS_INTEGRATION_BENCH: benchMode ? "1" : undefined,
-  };
-  for (const integrationTest of integrationTests) {
-    await runChecked(["bun", "test", integrationTest], {
-      cwd: root,
-      inherit: true,
-      env: integrationEnv,
-    });
-  }
-  if (mutationMode) {
-    await runChecked(
-      [
-        "bun",
-        "scripts/test-mutation.ts",
-        ...(networkOnly ? ["--network"] : []),
-      ],
-      {
+      JENKINS_INTEGRATION_LOAD: loadMode ? "1" : undefined,
+      JENKINS_INTEGRATION_BENCH: benchMode ? "1" : undefined,
+    };
+    for (const integrationTest of integrationTests) {
+      await runChecked(["bun", "test", integrationTest], {
         cwd: root,
         inherit: true,
         env: integrationEnv,
-      },
-    );
+      });
+    }
+    if (mutationMode) {
+      await runChecked(
+        [
+          "bun",
+          "scripts/test-mutation.ts",
+          ...(networkOnly ? ["--network"] : []),
+        ],
+        {
+          cwd: root,
+          inherit: true,
+          env: integrationEnv,
+        },
+      );
+    }
+  } catch (error) {
+    failed = true;
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exitCode = 1;
+  } finally {
+    await cleanUp();
   }
-} catch (error) {
-  failed = true;
-  console.error(error instanceof Error ? error.message : String(error));
-  process.exitCode = 1;
-} finally {
-  await cleanUp();
+}
+
+if (import.meta.main) {
+  await main();
 }
 
 function cleanUp(): Promise<void> {
@@ -334,9 +348,35 @@ function cleanUp(): Promise<void> {
     if (imageBuilt) {
       await run(["docker", "image", "rm", image]);
     }
-    await rm(runtimeDir, { recursive: true, force: true });
+    if (runtimeDir) {
+      await rm(runtimeDir, { recursive: true, force: true });
+    }
   })();
   return cleanup;
+}
+
+export function selectShardTests(shardSpec: string): string[] {
+  const parts = shardSpec.split(",");
+  const seen = new Set<number>();
+  const selected: string[] = [];
+  for (const raw of parts) {
+    const part = raw.trim();
+    const index = Number(part) - 1;
+    const shard = /^\d+$/.test(part) ? INTEGRATION_SHARDS[index] : undefined;
+    if (!shard) {
+      throw new Error(
+        `--shard must be a comma-separated list of numbers from 1 to ${INTEGRATION_SHARDS.length}, got "${shardSpec}".`,
+      );
+    }
+    if (seen.has(index)) {
+      throw new Error(
+        `--shard cannot repeat shard ${part}, got "${shardSpec}".`,
+      );
+    }
+    seen.add(index);
+    selected.push(...shard);
+  }
+  return selected;
 }
 
 function selectIntegrationTests(): string[] {
@@ -348,13 +388,7 @@ function selectIntegrationTests(): string[] {
   if (buildErrorsOnly)
     return ["tests/integration/jenkins-build-errors.test.ts"];
   if (!shardArgument) return INTEGRATION_SHARDS.flat();
-  const shard = INTEGRATION_SHARDS[Number(shardArgument) - 1];
-  if (!/^\d+$/.test(shardArgument) || !shard) {
-    throw new Error(
-      `--shard must be a number from 1 to ${INTEGRATION_SHARDS.length}, got "${shardArgument}".`,
-    );
-  }
-  return shard;
+  return selectShardTests(shardArgument);
 }
 
 async function startToxiproxy(): Promise<string> {

@@ -10,49 +10,45 @@ permissions:
 
 jobs:
   build:
-    name: Release build (${{ matrix.asset }})
+    name: Release build (${{ matrix.label }})
     strategy:
       # A failed target must not hide whether the others build.
       fail-fast: false
       matrix:
-        # One target per job: fat LTO with one codegen unit makes each target
-        # minutes long, so building them in sequence was the release's
-        # critical path.
+        # Linux and Windows stay one target per job; both macOS targets share
+        # one runner so release and post-merge builds consume one macOS slot
+        # under GitHub Free's 5-concurrent-macOS cap.
         # glibc 2.17 keeps the gnu builds running on old distributions.
         # Asset names never change (scripts/build.ts).
         include:
           - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-            build-target: x86_64-unknown-linux-gnu.2.17
-            asset: jenkins-cli-linux-x64
+            label: jenkins-cli-linux-x64
+            cache-key: x86_64-unknown-linux-gnu
+            builds: x86_64-unknown-linux-gnu:x86_64-unknown-linux-gnu.2.17:jenkins-cli-linux-x64
             zigbuild: true
           - os: ubuntu-latest
-            target: x86_64-unknown-linux-musl
-            build-target: x86_64-unknown-linux-musl
-            asset: jenkins-cli-linux-x64-musl
+            label: jenkins-cli-linux-x64-musl
+            cache-key: x86_64-unknown-linux-musl
+            builds: x86_64-unknown-linux-musl:x86_64-unknown-linux-musl:jenkins-cli-linux-x64-musl
             zigbuild: true
           - os: ubuntu-latest
-            target: aarch64-unknown-linux-gnu
-            build-target: aarch64-unknown-linux-gnu.2.17
-            asset: jenkins-cli-linux-arm64
+            label: jenkins-cli-linux-arm64
+            cache-key: aarch64-unknown-linux-gnu
+            builds: aarch64-unknown-linux-gnu:aarch64-unknown-linux-gnu.2.17:jenkins-cli-linux-arm64
             zigbuild: true
           - os: ubuntu-latest
-            target: aarch64-unknown-linux-musl
-            build-target: aarch64-unknown-linux-musl
-            asset: jenkins-cli-linux-arm64-musl
+            label: jenkins-cli-linux-arm64-musl
+            cache-key: aarch64-unknown-linux-musl
+            builds: aarch64-unknown-linux-musl:aarch64-unknown-linux-musl:jenkins-cli-linux-arm64-musl
             zigbuild: true
           - os: macos-latest
-            target: x86_64-apple-darwin
-            build-target: x86_64-apple-darwin
-            asset: jenkins-cli-darwin-x64
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            build-target: aarch64-apple-darwin
-            asset: jenkins-cli-darwin-arm64
+            label: darwin
+            cache-key: darwin
+            builds: x86_64-apple-darwin:x86_64-apple-darwin:jenkins-cli-darwin-x64 aarch64-apple-darwin:aarch64-apple-darwin:jenkins-cli-darwin-arm64
           - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            build-target: x86_64-pc-windows-msvc
-            asset: jenkins-cli-windows-x64.exe
+            label: jenkins-cli-windows-x64.exe
+            cache-key: x86_64-pc-windows-msvc
+            builds: x86_64-pc-windows-msvc:x86_64-pc-windows-msvc:jenkins-cli-windows-x64.exe
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
@@ -62,9 +58,15 @@ jobs:
 
       - name: Install the Rust toolchain rust-toolchain.toml pins
         shell: bash
+        env:
+          BUILDS: ${{ matrix.builds }}
         run: |
+          set -euo pipefail
           rustup toolchain install --no-self-update
-          rustup target add "${{ matrix.target }}"
+          for spec in $BUILDS; do
+            IFS=':' read -r target _ _ <<< "$spec"
+            rustup target add "$target"
+          done
 
       # A shared key, not the default job-based one, so tag runs restore what
       # main saved (tags may read the default branch's caches) whichever
@@ -72,7 +74,7 @@ jobs:
       # don't upload one-off caches future runs will never read.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: release-${{ matrix.target }}
+          shared-key: release-${{ matrix.cache-key }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
@@ -86,26 +88,35 @@ jobs:
       - name: Build release binary
         shell: bash
         env:
-          BUILD_TARGET: ${{ matrix.build-target }}
-          TARGET: ${{ matrix.target }}
-          ASSET: ${{ matrix.asset }}
+          BUILDS: ${{ matrix.builds }}
           ZIGBUILD: ${{ matrix.zigbuild && 'true' || 'false' }}
         run: |
           set -euo pipefail
           if [ "$ZIGBUILD" = "true" ]; then
-            cargo zigbuild --release --locked --target "$BUILD_TARGET"
+            for spec in $BUILDS; do
+              IFS=':' read -r _ build_target _ <<< "$spec"
+              cargo zigbuild --release --locked --target "$build_target"
+            done
           else
-            cargo build --release --locked --target "$BUILD_TARGET"
+            args=()
+            for spec in $BUILDS; do
+              IFS=':' read -r _ build_target _ <<< "$spec"
+              args+=(--target "$build_target")
+            done
+            cargo build --release --locked "${args[@]}"
           fi
-          binary="target/$TARGET/release/jenkins-cli"
-          [ -f "$binary.exe" ] && binary="$binary.exe"
           mkdir -p dist
-          cp "$binary" "dist/$ASSET"
+          for spec in $BUILDS; do
+            IFS=':' read -r target _ asset <<< "$spec"
+            binary="target/$target/release/jenkins-cli"
+            [ -f "$binary.exe" ] && binary="$binary.exe"
+            cp "$binary" "dist/$asset"
+            echo "\`$asset\`: $(wc -c < "dist/$asset" | tr -d ' ') bytes" >> "$GITHUB_STEP_SUMMARY"
+          done
           ls -l dist
-          echo "\`$ASSET\`: $(wc -c < "dist/$ASSET" | tr -d ' ') bytes" >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release-binaries-${{ matrix.asset }}
+          name: release-binaries-${{ matrix.label }}
           path: dist
           if-no-files-found: error

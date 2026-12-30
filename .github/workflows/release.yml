@@ -156,10 +156,12 @@ jobs:
           set -euo pipefail
           assets="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?per_page=100" | jq -rs '
             [.[].jobs[] | select(.name | startswith("build / "))
-              | {asset: (.name | capture("\\((?<asset>.+)\\)").asset), conclusion,
+              | {label: (.name | capture("\\((?<label>.+)\\)").label), conclusion,
                  no_machine: (.conclusion == "cancelled" and (.runner_id // 0) == 0)}]
             | map(select(.conclusion != "success"))
-            | if all(.no_machine and (.asset | contains("darwin"))) then map(.asset) | join(" ") else "" end')"
+            | if length > 0 and all(.no_machine and (.label == "darwin" or (.label | contains("darwin"))))
+              then map(if .label == "darwin" then "jenkins-cli-darwin-x64", "jenkins-cli-darwin-arm64" else .label end) | join(" ")
+              else "" end')"
           echo "Builds to run on Avrea: ${assets:-none}" | tee -a "$GITHUB_STEP_SUMMARY"
           echo "assets=$assets" >> "$GITHUB_OUTPUT"
 

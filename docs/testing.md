@@ -51,8 +51,12 @@ with `JENKINS_TEST_IMAGE` when testing a different Jenkins version.
 
 The suites are split into shards listed in `INTEGRATION_SHARDS` in
 `scripts/test-jenkins-integration.ts`. With no flag the runner runs every
-shard in turn against one controller; `--shard <n>` runs one shard against
-its own controller, which is how CI runs them in parallel.
+shard in turn against one controller; `--shard <n>` (or a comma-separated list
+such as `--shard 2,3`) runs the selected shards against one controller. Linux
+CI runs all four shards in parallel, while macOS CI splits work across at most
+two parallel jobs (Rust/harness tests + shards `2,3`, and shards `1,4`) and
+combines both darwin release targets onto one runner after macOS CI on `main`
+to stay under GitHub Free's 5-concurrent-macOS job limit.
 
 Linux runs the controller in Docker and also needs `dbus-run-session`,
 `gnome-keyring-daemon`, `secret-tool`, and `strace`; the wrapper creates a
