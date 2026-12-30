@@ -401,9 +401,10 @@ jobs:
 
   # Cross-compiling all seven release targets costs many runner-minutes, so
   # pull requests skip it and main builds them after merge. Waiting for `macos`
-  # keeps post-merge runs at one concurrent macOS runner at a time and also
-  # saves the caches the next tag release restores.
+  # keeps post-merge runs at one concurrent macOS runner at a time, while
+  # `!cancelled()` ensures a macOS failure or runner shortage does not skip the
+  # Linux/Windows release builds or cache saves.
   release-build:
     needs: [changes, macos]
-    if: needs.changes.outputs.code == 'true' && github.event_name == 'push'
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.code == 'true' && github.event_name == 'push' }}
     uses: ./.github/workflows/release-build.yml
