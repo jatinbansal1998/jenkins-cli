@@ -52,17 +52,20 @@ with `JENKINS_TEST_IMAGE` when testing a different Jenkins version.
 The suites are split into shards listed in `INTEGRATION_SHARDS` in
 `scripts/test-jenkins-integration.ts`. With no flag the runner runs every
 shard in turn against one controller; `--shard <n>` runs one shard against
-its own controller, which is how CI runs them in parallel.
+its own controller, which is how Linux CI runs them in parallel. macOS CI runs
+Rust tests, harness tests, and the full native suite in one job (and release
+builds combine both darwin targets onto one runner after macOS CI on `main`)
+to stay under GitHub Free's 5-concurrent-macOS job limit.
 
 Linux runs the controller in Docker and also needs `dbus-run-session`,
 `gnome-keyring-daemon`, `secret-tool`, and `strace`; the wrapper creates a
 temporary Secret Service session. macOS and Windows run the Jenkins WAR
 natively and need Java 21. macOS uses Keychain.
 
-When GitHub has no macOS machines, a pull request can run its macOS jobs
+When GitHub has no macOS machines, a pull request can run its macOS job
 elsewhere. Install the provider's GitHub App on this repository first, or the
-jobs stay queued. Then set the `MACOS_RUNNER` repository variable to its runner
-label, such as Avrea's `avrea-macos-26-8-vcpu`, and re-run the jobs. Those
+job stays queued. Then set the `MACOS_RUNNER` repository variable to its runner
+label, such as Avrea's `avrea-macos-26-8-vcpu`, and re-run the job. Those
 minutes are paid: delete the variable once the pull request is green. Runs on
 `main` always use GitHub.
 

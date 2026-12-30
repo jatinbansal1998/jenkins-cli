@@ -6,9 +6,14 @@ on:
 permissions:
   contents: read
 
-# The MACOS_RUNNER repository variable moves a pull request's macOS jobs to
+# The MACOS_RUNNER repository variable moves a pull request's macOS job to
 # another provider's runner label, for when GitHub has no macOS machines. Those
 # minutes are paid, so runs on main always use GitHub.
+#
+# GitHub Free caps an account at 5 concurrent macOS jobs (and GitHub-hosted
+# macOS arm64 runners frequently cancel after ~15 minutes in the queue), so
+# macOS tests, harness tests, and native Jenkins integration run in one job
+# instead of fanning out across 7-9 macOS runners.
 jobs:
   changes:
     name: Detect changed areas
@@ -151,13 +156,10 @@ jobs:
           - os: ubuntu-latest
             asset: jenkins-cli-linux-x64
             v111_sha256: fda599c2a2ccba00a2d772a62bf1edcfdeb3ec81d1b14f121af27c0f596669de
-          - os: macos-latest
-            asset: jenkins-cli-darwin-arm64
-            v111_sha256: f598239442d4b107e2fb778565b0bb4fa544e9e9500529962356d1cdbda15e8f
           - os: windows-latest
             asset: jenkins-cli-windows-x64.exe
             v111_sha256: 7aaba070ed103e63a7e810ba54674a992ae2543df414b8bad39693b696531fed
-    runs-on: ${{ matrix.os == 'macos-latest' && github.event_name == 'pull_request' && vars.MACOS_RUNNER || matrix.os }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -173,7 +175,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
-      # quality lints Linux; this covers macOS and Windows keychain code.
+      # quality lints Linux; this covers Windows keychain code.
       - name: Clippy
         if: runner.os != 'Linux'
         run: cargo clippy --all-targets --locked -- -D warnings
@@ -195,7 +197,7 @@ jobs:
         run: cargo test --locked
 
       # Tokens saved by the released 1.x CLI must stay readable after the upgrade.
-      # Runs here so it reuses this job's Rust build, keychain setup, and macOS slot.
+      # Runs here so it reuses this job's Rust build and keychain setup.
       - name: Download jenkins-cli 1.1.1
         shell: bash
         env:
@@ -233,8 +235,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os == 'macos-latest' && github.event_name == 'pull_request' && vars.MACOS_RUNNER || matrix.os }}
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -249,10 +251,11 @@ jobs:
         run: bun run test:harness
 
   # One call per OS, so a missing runner on one never holds up the others.
-  # Each shard starts its own controller; see INTEGRATION_SHARDS in
+  # Each Linux shard starts its own controller; see INTEGRATION_SHARDS in
   # scripts/test-jenkins-integration.ts. Mutation canaries run in their own
   # job. Windows runs only tests/integration/jenkins-windows.test.ts
-  # (WINDOWS_TESTS there), so it has no shards.
+  # (WINDOWS_TESTS there), so it has no shards. macOS runs in the single
+  # `macos` job below so one run uses at most one macOS runner at a time.
   jenkins:
     name: Jenkins (${{ matrix.os }})
     needs: changes
@@ -264,9 +267,6 @@ jobs:
           - os: ubuntu-latest
             target: linux-x64
             suites: '["shard-1", "shard-2", "shard-3", "shard-4", "mutation"]'
-          - os: macos-latest
-            target: darwin-arm64
-            suites: '["shard-1", "shard-2", "shard-3", "shard-4"]'
           - os: windows-latest
             target: windows-x64
             suites: '["all"]'
@@ -276,10 +276,134 @@ jobs:
       target: ${{ matrix.target }}
       suites: ${{ matrix.suites }}
 
-  # Cross-compiling all seven release targets costs many runner-minutes, so
-  # pull requests skip it and main builds them after merge. That also saves
-  # the caches the next tag release restores.
-  release-build:
+  # Runs every changed macOS check (Rust tests, 1.1.1 keychain handoff, harness
+  # tests, and the full native Jenkins integration suite) on one runner instead
+  # of fanning out across 7 jobs, staying well under GitHub Free's 5-concurrent
+  # macOS cap and avoiding multiple runner-acquisition timeouts.
+  macos:
+    name: macOS
     needs: changes
+    if: needs.changes.outputs.code == 'true' || needs.changes.outputs.rust == 'true' || needs.changes.outputs.harness == 'true'
+    runs-on: ${{ github.event_name == 'pull_request' && vars.MACOS_RUNNER || 'macos-latest' }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-harness
+        if: needs.changes.outputs.harness == 'true' || needs.changes.outputs.code == 'true'
+
+      # Needed for run-bounded.ts in keychain-handoff.sh when harness is skipped.
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.harness != 'true' && needs.changes.outputs.code != 'true'
+
+      - name: Install the Rust toolchain rust-toolchain.toml pins
+        if: needs.changes.outputs.rust == 'true' || needs.changes.outputs.code == 'true'
+        run: rustup toolchain install --no-self-update
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: needs.changes.outputs.rust == 'true' || needs.changes.outputs.code == 'true'
+
+      - uses: ./.github/actions/setup-keychain
+        if: needs.changes.outputs.rust == 'true' || needs.changes.outputs.code == 'true'
+
+      # quality lints Linux; this covers macOS keychain code.
+      - name: Clippy
+        if: needs.changes.outputs.rust == 'true'
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Test
+        if: needs.changes.outputs.rust == 'true'
+        env:
+          NO_COLOR: "1"
+        run: cargo test --locked
+
+      # Tokens saved by the released 1.x CLI must stay readable after the upgrade.
+      - name: Download jenkins-cli 1.1.1
+        if: needs.changes.outputs.rust == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASSET: jenkins-cli-darwin-arm64
+          EXPECTED_SHA256: f598239442d4b107e2fb778565b0bb4fa544e9e9500529962356d1cdbda15e8f
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/old-cli"
+          gh release download v1.1.1 --repo "$GITHUB_REPOSITORY" --pattern "$ASSET" --dir "$RUNNER_TEMP/old-cli"
+          (
+            cd "$RUNNER_TEMP/old-cli"
+            printf '%s  %s\n' "$EXPECTED_SHA256" "$ASSET" | shasum -a 256 -c -
+          )
+          chmod +x "$RUNNER_TEMP/old-cli/$ASSET"
+          "$RUNNER_TEMP/old-cli/$ASSET" --version
+
+      - name: Store with 1.1.1, read with the Rust build
+        if: needs.changes.outputs.rust == 'true'
+        shell: bash
+        run: bash tests/keychain-handoff.sh "$RUNNER_TEMP/old-cli/jenkins-cli-darwin-arm64"
+
+      - name: Test the integration harness
+        if: needs.changes.outputs.harness == 'true'
+        env:
+          NO_COLOR: "1"
+        run: bun run test:harness
+
+      # Integration tests only need a working binary, not fat-LTO / single-CGU
+      # release optimization; release-build.yml keeps Cargo.toml's fat LTO.
+      - name: Build and validate the release binary's version
+        if: needs.changes.outputs.code == 'true'
+        shell: bash
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "off"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+          EXPECTED_TARGET: darwin-arm64
+        run: |
+          set -euo pipefail
+          cargo build --release --locked
+          expected_version="$(cargo metadata --format-version 1 --no-deps | jq -r '.packages[0].version')"
+          binary="$PWD/target/release/jenkins-cli"
+          installed="$("$binary" --version)"
+          echo "$installed"
+          [ "$installed" = "$expected_version ($EXPECTED_TARGET)" ]
+          "$binary" --help > /dev/null
+          echo "JENKINS_INTEGRATION_CLI_PATH=$binary" >> "$GITHUB_ENV"
+
+      - name: Set up Java for native Jenkins
+        if: needs.changes.outputs.code == 'true'
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Cache Jenkins integration tools
+        if: needs.changes.outputs.code == 'true'
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ runner.temp }}/jenkins-cli-integration-tools
+          key: jenkins-tools-v2-${{ runner.os }}-${{ runner.arch }}-2.568.1-2.15.0-2.12.0-${{ hashFiles('tests/integration/jenkins/plugins.txt') }}
+
+      - name: Run Jenkins integration tests
+        if: needs.changes.outputs.code == 'true'
+        shell: bash
+        env:
+          REQUIRE_KEYCHAIN_INTEGRATION: "1"
+          JENKINS_INTEGRATION_TOOL_CACHE: ${{ runner.temp }}/jenkins-cli-integration-tools
+        run: bun run test:integration:jenkins
+
+      - name: Upload Jenkins fault and connection reports
+        if: ${{ always() && needs.changes.outputs.code == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: jenkins-reports-macos-latest-all
+          path: test-artifacts
+          if-no-files-found: ignore
+
+  # Cross-compiling all seven release targets costs many runner-minutes, so
+  # pull requests skip it and main builds them after merge. Waiting for `macos`
+  # keeps post-merge runs at one concurrent macOS runner at a time and also
+  # saves the caches the next tag release restores.
+  release-build:
+    needs: [changes, macos]
     if: needs.changes.outputs.code == 'true' && github.event_name == 'push'
     uses: ./.github/workflows/release-build.yml
