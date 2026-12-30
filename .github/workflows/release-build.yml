@@ -4,12 +4,6 @@ name: Release build
 # publishes come from the same steps main already built and cached.
 on:
   workflow_call:
-    inputs:
-      ref:
-        description: Git ref to build; empty builds the calling commit
-        required: false
-        type: string
-        default: ""
 
 permissions:
   contents: read
@@ -64,7 +58,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref }}
           persist-credentials: false
 
       - name: Install the Rust toolchain rust-toolchain.toml pins
@@ -75,10 +68,12 @@ jobs:
 
       # A shared key, not the default job-based one, so tag runs restore what
       # main saved (tags may read the default branch's caches) whichever
-      # workflow called this one.
+      # workflow called this one. Only main saves to the cache so tag builds
+      # don't upload one-off caches future runs will never read.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: release-${{ matrix.target }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         if: matrix.zigbuild
