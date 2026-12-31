@@ -13,7 +13,7 @@ parse_ldd_probe_output() {
     *musl*)
       return 0
       ;;
-    *glibc* | *"gnu libc"* | *"gnu c library"*)
+    *glibc* | *"gnu libc"* | *"gnu c library"* | *libc.so.6* | *ld-linux*)
       return 1
       ;;
     *)

@@ -205,7 +205,7 @@ describeUnix("install script checksum", () => {
     ],
     [
       "glibc from ldd /bin/sh fallback",
-      '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "unknown"; exit 1; fi\necho "GNU libc"\n',
+      '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "ldd (Gentoo 2.41-r6 (patchset 5)) 2.41"; exit 0; fi\nprintf "\\tlinux-vdso.so.1 (0x1)\\n\\tlibc.so.6 => /lib64/libc.so.6 (0x2)\\n\\t/lib64/ld-linux-x86-64.so.2 (0x3)\\n"\n',
       "/jenkins-cli-linux-x64",
     ],
   ])(
