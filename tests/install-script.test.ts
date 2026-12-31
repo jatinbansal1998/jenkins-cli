@@ -33,14 +33,18 @@ const WRONG_HASH = createHash("sha256").update("tampered").digest("hex");
 let checksums = "";
 let binaryStatus = 200;
 let checksumsStatus = 200;
+let requestedPaths: string[] = [];
 let server: ReturnType<typeof Bun.serve>;
 let home: string;
 
-async function runInstall(): Promise<{ exitCode: number; output: string }> {
+async function runInstall(
+  extraPath?: string,
+): Promise<{ exitCode: number; output: string }> {
+  const basePath = process.env.PATH ?? "/usr/bin:/bin";
   const proc = Bun.spawn({
     cmd: ["bash", resolve("install")],
     env: {
-      PATH: process.env.PATH ?? "/usr/bin:/bin",
+      PATH: extraPath ? `${extraPath}:${basePath}` : basePath,
       HOME: home,
       JENKINS_CLI_INSTALL_DIR: home,
       JENKINS_CLI_RELEASE_BASE_URL: `http://127.0.0.1:${server.port}`,
@@ -56,6 +60,14 @@ async function runInstall(): Promise<{ exitCode: number; output: string }> {
   return { exitCode, output: stdout + stderr };
 }
 
+async function writeStub(
+  dir: string,
+  name: string,
+  body: string,
+): Promise<void> {
+  await writeFile(join(dir, name), body, { mode: 0o755 });
+}
+
 function lines(hash: string, prefix = "  "): string {
   return ASSET_NAMES.map((name) => `${hash}${prefix}${name}\n`).join("");
 }
@@ -66,7 +78,9 @@ describeUnix("install script checksum", () => {
       port: 0,
       hostname: "127.0.0.1",
       fetch(request) {
-        const name = new URL(request.url).pathname.split("/").pop();
+        const pathname = new URL(request.url).pathname;
+        requestedPaths.push(pathname);
+        const name = pathname.split("/").pop();
         if (name === "checksums.txt") {
           return checksumsStatus === 200
             ? new Response(checksums)
@@ -89,6 +103,7 @@ describeUnix("install script checksum", () => {
   beforeEach(async () => {
     binaryStatus = 200;
     checksumsStatus = 200;
+    requestedPaths = [];
     home = await mkdtemp(join(tmpdir(), "jenkins-install-script-"));
     await writeFile(join(home, "jenkins-cli"), OLD_BINARY, { mode: 0o755 });
   });
@@ -144,4 +159,78 @@ describeUnix("install script checksum", () => {
     expect(missingChecksums.exitCode).toBe(1);
     expect(await readFile(join(home, "jenkins-cli"), "utf8")).toBe(OLD_BINARY);
   });
+
+  test("exits with an error when Linux libc detection is indeterminate instead of falling back to glibc", async () => {
+    checksums = lines(NEW_HASH);
+    const stubDir = await mkdtemp(join(tmpdir(), "jenkins-install-stubs-"));
+    try {
+      await writeStub(
+        stubDir,
+        "uname",
+        '#!/bin/sh\ncase "$1" in\n  -s) echo Linux ;;\n  -m) echo x86_64 ;;\n  *) exit 1 ;;\nesac\n',
+      );
+      await writeStub(
+        stubDir,
+        "ldd",
+        '#!/bin/sh\necho "ldd: probe failed" >&2\nexit 1\n',
+      );
+
+      const { exitCode, output } = await runInstall(stubDir);
+      expect(exitCode).toBe(1);
+      expect(output).toContain("Unable to reliably detect libc");
+      expect(requestedPaths).toEqual([]);
+      expect(await readFile(join(home, "jenkins-cli"), "utf8")).toBe(
+        OLD_BINARY,
+      );
+    } finally {
+      await rm(stubDir, { recursive: true, force: true });
+    }
+  });
+
+  test.each([
+    [
+      "glibc from ldd --version",
+      '#!/bin/sh\necho "ldd (GNU libc) 2.39"\n',
+      "/jenkins-cli-linux-x64",
+    ],
+    [
+      "musl from ldd --version",
+      '#!/bin/sh\necho "musl libc (x86_64)"\n',
+      "/jenkins-cli-linux-x64-musl",
+    ],
+    [
+      "musl from ldd /bin/sh fallback",
+      '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "unknown"; exit 1; fi\necho "/lib/ld-musl-x86_64.so.1"\n',
+      "/jenkins-cli-linux-x64-musl",
+    ],
+    [
+      "glibc from ldd /bin/sh fallback",
+      '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "unknown"; exit 1; fi\necho "GNU libc"\n',
+      "/jenkins-cli-linux-x64",
+    ],
+  ])(
+    "selects the matching Linux asset for %s",
+    async (_label, lddScript, expectedAssetPath) => {
+      checksums = lines(NEW_HASH);
+      const stubDir = await mkdtemp(join(tmpdir(), "jenkins-install-stubs-"));
+      try {
+        await writeStub(
+          stubDir,
+          "uname",
+          '#!/bin/sh\ncase "$1" in\n  -s) echo Linux ;;\n  -m) echo x86_64 ;;\n  *) exit 1 ;;\nesac\n',
+        );
+        await writeStub(stubDir, "ldd", lddScript);
+
+        const { exitCode, output } = await runInstall(stubDir);
+        expect(exitCode).toBe(0);
+        expect(output).toContain("Verified SHA-256 checksum");
+        expect(requestedPaths).toContain(expectedAssetPath);
+        expect(await readFile(join(home, "jenkins-cli"), "utf8")).toBe(
+          NEW_BINARY,
+        );
+      } finally {
+        await rm(stubDir, { recursive: true, force: true });
+      }
+    },
+  );
 });

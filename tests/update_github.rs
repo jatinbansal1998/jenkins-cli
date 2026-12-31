@@ -756,9 +756,96 @@ async fn storage_origin_429_does_not_trigger_authenticated_api_retry() {
 
     let error = github.download_asset(&asset).await.unwrap_err();
     assert_eq!(error.code, ErrorCode::UpdateFailed);
+    assert_eq!(
+        error.message,
+        "Failed to download checksums.txt (HTTP 429)."
+    );
+    let hints = error.hints.join("\n");
+    assert!(
+        !hints.contains("GITHUB_TOKEN") && !hints.contains("GH_TOKEN"),
+        "storage-origin 429 must not suggest GitHub API tokens: {hints}"
+    );
+    assert!(
+        matches!(
+            error.cause.as_deref(),
+            Some(ErrorCause::Detail(d)) if d.contains("storage throttled")
+        ),
+        "{:?}",
+        error.cause
+    );
     let api_requests = api.received_requests().await.unwrap();
     assert_eq!(api_requests.len(), 1);
     assert!(!api_requests[0].headers.contains_key("authorization"));
+}
+
+#[tokio::test]
+async fn storage_origin_429_after_authenticated_api_retry_does_not_blame_token() {
+    let latest = recorded("release-latest");
+    let release_json = json_body(&latest);
+    let redirect = recorded("checksums-redirect");
+    let location = url::Url::parse(redirect["headers"]["location"].as_str().unwrap()).unwrap();
+    let asset = Release {
+        tag_name: release_json["tag_name"].as_str().unwrap().to_string(),
+        assets: serde_json::from_value(release_json["assets"].clone()).unwrap(),
+        prerelease: false,
+        draft: false,
+    }
+    .asset("checksums.txt")
+    .unwrap()
+    .clone();
+
+    let api = MockServer::start().await;
+    let storage = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(repo_path(&format!("releases/assets/{}", asset.id))))
+        .and(header("authorization", "Bearer ghp_retry_then_storage_429"))
+        .respond_with(
+            serve_recorded(&redirect)
+                .insert_header("location", format!("{}{}", storage.uri(), location.path())),
+        )
+        .expect(1)
+        .mount(&api)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(repo_path(&format!("releases/assets/{}", asset.id))))
+        .respond_with(
+            ResponseTemplate::new(403)
+                .insert_header("content-type", "application/json")
+                .insert_header("x-ratelimit-remaining", "0")
+                .set_body_json(serde_json::json!({"message": "API rate limit exceeded"})),
+        )
+        .expect(1)
+        .mount(&api)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(location.path()))
+        .respond_with(
+            ResponseTemplate::new(429)
+                .insert_header("retry-after", "60")
+                .set_body_string("storage throttled"),
+        )
+        .expect(1)
+        .mount(&storage)
+        .await;
+
+    let logs = TempDir::new().unwrap();
+    let logger = Logger::new(logs.path().to_path_buf(), VERSION);
+    let github = GitHub::new(&api.uri(), VERSION, None, &logger)
+        .unwrap()
+        .with_token(Some("ghp_retry_then_storage_429"));
+
+    let error = github.download_asset(&asset).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::UpdateFailed);
+    assert_eq!(
+        error.message,
+        "Failed to download checksums.txt (HTTP 429)."
+    );
+    let hints = error.hints.join("\n");
+    assert!(
+        !hints.contains("GITHUB_TOKEN") && !hints.contains("GH_TOKEN"),
+        "storage-origin 429 after API fallback must not blame GitHub API tokens: {hints}"
+    );
+    assert_only_repo_id_paths(&api).await;
 }
 
 #[tokio::test]

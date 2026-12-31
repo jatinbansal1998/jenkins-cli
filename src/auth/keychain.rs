@@ -258,7 +258,7 @@ mod os {
 /// tests on every Unix so Linux CI checks the deadline too.
 #[cfg(any(target_os = "macos", all(test, unix)))]
 mod bounded {
-    use std::io::{Read, Write};
+    use std::io::{ErrorKind, Read, Write};
     use std::process::{Command, Output, Stdio};
     use std::thread::{self, JoinHandle};
     use std::time::{Duration, Instant};
@@ -297,30 +297,43 @@ mod bounded {
             }
             _ => None,
         };
-        let status = loop {
-            if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
-                break status;
+        let wait_result = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break Ok(status),
+                Ok(None) => {}
+                Err(error) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break Err(error.to_string());
+                }
             }
             if Instant::now() >= deadline {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!(
+                break Err(format!(
                     "{program} did not answer within {} s; a keychain access dialog may be waiting.",
                     limit.as_secs()
                 ));
             }
             thread::sleep(Duration::from_millis(10));
         };
-        if let Some(writer) = writer {
-            writer
-                .join()
-                .map_err(|_| "The input writer panicked.".to_string())?
-                .map_err(|error| error.to_string())?;
+        let writer_result = writer.map(JoinHandle::join);
+        let stdout = collect(stdout);
+        let stderr = collect(stderr);
+        let status = wait_result?;
+        if let Some(result) = writer_result {
+            match result.map_err(|_| "The input writer panicked.".to_string())? {
+                Ok(()) => {}
+                // A child that exits early without consuming all of stdin closes its
+                // pipe end; ignore BrokenPipe so the caller still gets status/stderr.
+                Err(error) if error.kind() == ErrorKind::BrokenPipe => {}
+                Err(error) => return Err(error.to_string()),
+            }
         }
         Ok(Output {
             status,
-            stdout: collect(stdout),
-            stderr: collect(stderr),
+            stdout,
+            stderr,
         })
     }
 
@@ -361,6 +374,23 @@ mod bounded {
         fn kills_a_child_that_outlives_the_limit() {
             let error = run("sleep", &["30"], None, Duration::from_millis(200)).unwrap_err();
             assert!(error.contains("did not answer within"), "{error}");
+        }
+
+        #[test]
+        fn preserves_stderr_when_child_exits_early_without_reading_stdin() {
+            let input = "x".repeat(1 << 20);
+            let output = run(
+                "sh",
+                &["-c", "printf 'security: keychain locked\\n' >&2; exit 36"],
+                Some(&input),
+                Duration::from_secs(10),
+            )
+            .unwrap();
+            assert_eq!(output.status.code(), Some(36));
+            assert_eq!(
+                String::from_utf8_lossy(&output.stderr).trim(),
+                "security: keychain locked"
+            );
         }
     }
 }
