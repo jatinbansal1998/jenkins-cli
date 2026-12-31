@@ -28,12 +28,14 @@ test("bounds a stalled native CLI process", async () => {
   const started = Date.now();
   const result = await runNativeExecutable({
     executable: process.execPath,
-    args: ["-e", "await new Promise(() => {})"],
+    args: ["-e", "setInterval(() => {}, 1000)"],
     env: process.env,
     timeoutMs: 100,
   });
+  const elapsed = Date.now() - started;
   expect(result.exitCode).not.toBe(0);
-  expect(Date.now() - started).toBeLessThan(1_000);
+  expect(elapsed).toBeGreaterThanOrEqual(80);
+  expect(elapsed).toBeLessThan(1_000);
 });
 
 describe("interactive integration line matching", () => {

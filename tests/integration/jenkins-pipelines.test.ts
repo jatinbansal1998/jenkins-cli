@@ -2177,6 +2177,7 @@ describe.skipIf(!integrationEnabled)(
           };
         });
         let barrierTimer: ReturnType<typeof setTimeout> | undefined;
+        let postFillTimer: ReturnType<typeof setTimeout> | undefined;
         const slowProxy = Bun.serve({
           hostname: "127.0.0.1",
           port: 0,
@@ -2192,7 +2193,9 @@ describe.skipIf(!integrationEnabled)(
               );
               if (!barrierReleased) {
                 if (describesInFlight >= JENKINS_READ_LIMIT) {
-                  releaseBarrier();
+                  // Hold briefly after filling all slots so an over-limit
+                  // concurrent request still overlaps and fails the assertion.
+                  postFillTimer ??= setTimeout(releaseBarrier, 50);
                 } else {
                   barrierTimer ??= setTimeout(releaseBarrier, 2_000);
                 }
@@ -2249,6 +2252,7 @@ describe.skipIf(!integrationEnabled)(
           );
         } finally {
           if (barrierTimer) clearTimeout(barrierTimer);
+          if (postFillTimer) clearTimeout(postFillTimer);
           releaseBarrier();
           await slowProxy.stop(true);
         }
