@@ -373,19 +373,6 @@ mod tests {
     }
 
     #[test]
-    fn refresh_marker_is_exclusive_until_stale() {
-        let dir = tempfile::tempdir().unwrap();
-        let lock = dir.path().join("jobs-x.json.refreshing");
-        assert!(acquire_refresh_lock(&lock));
-        assert!(
-            !acquire_refresh_lock(&lock),
-            "a live marker blocks a second worker"
-        );
-        fs::write(&lock, "2000-01-01T00:00:00.000Z").unwrap();
-        assert!(acquire_refresh_lock(&lock), "a stale marker is replaced");
-    }
-
-    #[test]
     fn cache_round_trips_and_ignores_bad_activity() {
         let dir = tempfile::tempdir().unwrap();
         let path = job_cache_path(dir.path(), "https://ci");

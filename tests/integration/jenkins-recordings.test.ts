@@ -225,10 +225,18 @@ describe.skipIf(!jenkinsUrl)("recorded Jenkins responses", () => {
       },
     );
     expect(created.status).toBe(302);
-    await recordOrVerify(
-      "post-redirect",
-      await capture("POST", "/job/cli-recording-copy/submitDescription"),
-    );
+    try {
+      await recordOrVerify(
+        "post-redirect",
+        await capture("POST", "/job/cli-recording-copy/submitDescription"),
+      );
+    } finally {
+      await fetch(`${jenkinsUrl}/job/cli-recording-copy/doDelete`, {
+        method: "POST",
+        headers: { Authorization: adminAuthorization },
+        redirect: "manual",
+      });
+    }
   });
 
   test("a POST to an action the controller lacks", async () => {

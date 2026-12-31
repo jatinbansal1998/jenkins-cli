@@ -6,6 +6,7 @@ import {
   git,
   writeProtectedProfile,
 } from "./jenkins-pipeline-helpers";
+import { jenkinsText } from "./jenkins-rest";
 import {
   cliLogFiles,
   findJobCachePath,
@@ -1502,6 +1503,16 @@ describe.skipIf(!integrationEnabled)(
           "--no-follow",
         ]);
         expect(exactStage.stdout).toContain("pipeline-logs-test-");
+        const matchedFirst = exactStage.stdout.includes(
+          "pipeline-logs-test-first",
+        );
+        expect(
+          exactStage.stdout.includes(
+            matchedFirst
+              ? "pipeline-logs-test-second"
+              : "pipeline-logs-test-first",
+          ),
+        ).toBe(false);
 
         const failureJobUrl = `${jenkinsUrl}/job/cli-pipeline-failure/`;
         await runCliExpectFailure(home, [
@@ -1545,13 +1556,18 @@ describe.skipIf(!integrationEnabled)(
         expect(unsupportedSince.stderr).toContain("did not expose timestamps");
 
         const timestampedJobUrl = `${jenkinsUrl}/job/cli-timestamped-logs/`;
-        await runCli(home, [
-          "build",
-          "--job-url",
-          timestampedJobUrl,
-          "--without-params",
-          "--watch",
-        ]);
+        const timestampedBuild = parseJson<{
+          data: { buildUrl: string };
+        }>(
+          await runCli(home, [
+            "build",
+            "--job-url",
+            timestampedJobUrl,
+            "--without-params",
+            "--watch",
+            "--json",
+          ]),
+        );
         const timestamped = await runCli(home, [
           "logs",
           "--job-url",
@@ -1562,6 +1578,39 @@ describe.skipIf(!integrationEnabled)(
         ]);
         expect(timestamped.stdout).toContain("timestamped-log-old");
         expect(timestamped.stdout).toContain("timestamped-log-new");
+
+        // Compute the midpoint between the two echo lines (separated by `sleep 2`)
+        // to prove `--since` actually filters earlier lines while keeping later ones.
+        const stampedLines = (
+          await jenkinsText(
+            `${timestampedBuild.data.buildUrl}timestamps/?time=yyyy-MM-dd'T'HH:mm:ss.SSSXXX&timeZone=UTC&appendLog=true`,
+          )
+        ).split("\n");
+        const parseLineMs = (marker: string): number => {
+          const line = stampedLines.find((entry) => entry.includes(marker));
+          expect(line, `missing stamped line for ${marker}`).toBeDefined();
+          const iso = line!.match(
+            /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}(?:Z|[+-]\d{2}:\d{2})/,
+          )?.[0];
+          expect(iso, `missing ISO timestamp in ${line}`).toBeDefined();
+          return Date.parse(iso!);
+        };
+        const oldMs = parseLineMs("timestamped-log-old");
+        const newMs = parseLineMs("timestamped-log-new");
+        expect(newMs).toBeGreaterThan(oldMs);
+        const midpoint = new Date(
+          Math.floor((oldMs + newMs) / 2),
+        ).toISOString();
+        const midLogs = await runCli(home, [
+          "logs",
+          "--job-url",
+          timestampedJobUrl,
+          "--since",
+          midpoint,
+          "--no-follow",
+        ]);
+        expect(midLogs.stdout).not.toContain("timestamped-log-old");
+        expect(midLogs.stdout).toContain("timestamped-log-new");
 
         const future = await runCli(home, [
           "logs",
@@ -2111,11 +2160,23 @@ describe.skipIf(!integrationEnabled)(
           10, 9, 8, 7, 6, 5, 4, 3, 2, 1,
         ]);
 
-        // A slow proxy holds every wfapi/describe open long enough to see how
-        // many history fires at once.
+        // A barrier proxy holds the first JENKINS_READ_LIMIT wfapi/describe
+        // requests until all slots are filled (with a fallback timeout so a
+        // concurrency drop fails instead of hanging).
         let describeRequests = 0;
         let describesInFlight = 0;
         let peakDescribesInFlight = 0;
+        let releaseBarrier!: () => void;
+        let barrierReleased = false;
+        const barrier = new Promise<void>((resolve) => {
+          releaseBarrier = () => {
+            if (!barrierReleased) {
+              barrierReleased = true;
+              resolve();
+            }
+          };
+        });
+        let barrierTimer: ReturnType<typeof setTimeout> | undefined;
         const slowProxy = Bun.serve({
           hostname: "127.0.0.1",
           port: 0,
@@ -2129,7 +2190,14 @@ describe.skipIf(!integrationEnabled)(
                 peakDescribesInFlight,
                 describesInFlight,
               );
-              await Bun.sleep(200);
+              if (!barrierReleased) {
+                if (describesInFlight >= JENKINS_READ_LIMIT) {
+                  releaseBarrier();
+                } else {
+                  barrierTimer ??= setTimeout(releaseBarrier, 2_000);
+                }
+                await barrier;
+              }
             }
             try {
               const target = new URL(jenkinsUrl!);
@@ -2180,6 +2248,8 @@ describe.skipIf(!integrationEnabled)(
             `history --limit 11: wfapi/describe requests=${describeRequests}, peak in flight=${peakDescribesInFlight}`,
           );
         } finally {
+          if (barrierTimer) clearTimeout(barrierTimer);
+          releaseBarrier();
           await slowProxy.stop(true);
         }
         const listed = parseJson<{ data: unknown[] }>(
@@ -2417,7 +2487,7 @@ describe.skipIf(!integrationEnabled)(
         );
         const readerAbort = await expectFailureCode(
           ["input", "abort", "--build-url", buildUrl, "--yes", "--json"],
-          ["INPUT_PERMISSION_DENIED", "INPUT_SUBMISSION_REJECTED"],
+          ["INPUT_PERMISSION_DENIED"],
           readerEnv,
         );
         console.log(

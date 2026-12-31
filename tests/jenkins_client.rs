@@ -432,9 +432,13 @@ async fn rerun_last_build_triggers_nothing_when_its_parameters_cannot_be_read() 
     let session = session(&server, &cache);
     let job_url = format!("{}{job_path}", server.uri());
 
-    let result = jenkins_cli::commands::rerun::rerun_last_build(&session, &job_url, "job").await;
+    let Err(error) =
+        jenkins_cli::commands::rerun::rerun_last_build(&session, &job_url, "job").await
+    else {
+        panic!("expected rerun to fail when parameters cannot be read");
+    };
 
-    assert!(result.is_err());
+    assert_eq!(error.code, ErrorCode::JenkinsHttpError, "{error}");
 }
 
 /// The recorded last-build read, answered with build `number`, running.
@@ -1129,23 +1133,56 @@ async fn list_nodes_fallback_totals_ignore_offline_and_flyweight_executors() {
 #[tokio::test]
 async fn cancel_queue_item_returns_false_for_started_or_cancelled_left_items() {
     let server = MockServer::start().await;
+    let started = recorded("queue-item-started");
+    let started_path = started["source"]["request"]["path"]
+        .as_str()
+        .unwrap()
+        .split_once('?')
+        .map_or(
+            started["source"]["request"]["path"].as_str().unwrap(),
+            |(path_only, _)| path_only,
+        );
+    let started_queue_path = started_path.strip_suffix("api/json").unwrap();
     Mock::given(method("GET"))
-        .and(path("/queue/item/41/api/json"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "id": 41,
-            "cancelled": false,
-            "executable": { "number": 9 }
-        })))
+        .and(path(started_path))
+        .respond_with(
+            ResponseTemplate::new(started["response"]["status"].as_u64().unwrap() as u16)
+                .set_body_string(started["response"]["body"].as_str().unwrap())
+                .insert_header(
+                    "content-type",
+                    started["response"]["headers"]["content-type"]
+                        .as_str()
+                        .unwrap(),
+                ),
+        )
         .mount(&server)
         .await;
+
+    let cancelled = recorded("queue-item-cancelled");
+    let cancelled_path = cancelled["source"]["request"]["path"]
+        .as_str()
+        .unwrap()
+        .split_once('?')
+        .map_or(
+            cancelled["source"]["request"]["path"].as_str().unwrap(),
+            |(path_only, _)| path_only,
+        );
+    let cancelled_queue_path = cancelled_path.strip_suffix("api/json").unwrap();
     Mock::given(method("GET"))
-        .and(path("/queue/item/42/api/json"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "id": 42,
-            "cancelled": true
-        })))
+        .and(path(cancelled_path))
+        .respond_with(
+            ResponseTemplate::new(cancelled["response"]["status"].as_u64().unwrap() as u16)
+                .set_body_string(cancelled["response"]["body"].as_str().unwrap())
+                .insert_header(
+                    "content-type",
+                    cancelled["response"]["headers"]["content-type"]
+                        .as_str()
+                        .unwrap(),
+                ),
+        )
         .mount(&server)
         .await;
+
     Mock::given(method("POST"))
         .and(path("/queue/cancelItem"))
         .respond_with(ResponseTemplate::new(204))
@@ -1155,12 +1192,12 @@ async fn cancel_queue_item_returns_false_for_started_or_cancelled_left_items() {
 
     let c = client(&server.uri(), "alice");
     assert!(
-        !c.cancel_queue_item(&format!("{}/queue/item/41/", server.uri()))
+        !c.cancel_queue_item(&format!("{}{started_queue_path}", server.uri()))
             .await
             .unwrap()
     );
     assert!(
-        !c.cancel_queue_item(&format!("{}/queue/item/42/", server.uri()))
+        !c.cancel_queue_item(&format!("{}{cancelled_queue_path}", server.uri()))
             .await
             .unwrap()
     );

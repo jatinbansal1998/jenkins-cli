@@ -4,8 +4,9 @@
 //! is pinned for deterministic goldens; here it is checked to be wired up.
 
 use assert_cmd::Command;
-use jenkins_cli::cli::help::{HelpContext, render_help};
+use jenkins_cli::cli::help::{HelpContext, help_catalog, render_full_help, render_help};
 use jenkins_cli::cli::{VERSION, build_target};
+use jenkins_cli::output::json_success_line;
 use serde::Deserialize;
 use tempfile::TempDir;
 
@@ -50,21 +51,21 @@ fn cli(home: &TempDir) -> Command {
     command
 }
 
-fn is_help_or_version(case: &GoldenCase) -> bool {
-    let help = case.args.iter().any(|arg| arg == "--help")
-        || case.args.first().is_some_and(|arg| arg == "help");
-    help || case.name.starts_with("version")
+fn is_help_case(case: &GoldenCase) -> bool {
+    case.args.iter().any(|arg| arg == "--help")
+        || case.args.first().is_some_and(|arg| arg == "help")
 }
 
 #[test]
 fn usage_errors_match_golden() {
     let home = TempDir::new().unwrap();
+    let mut checked = 0usize;
     let mut mismatches = Vec::new();
     for case in golden_cases()
         .iter()
         // `help <word>` is a usage error, not help output, so it runs here too.
         .filter(|case| {
-            !is_help_or_version(case)
+            !is_help_case(case)
                 || case.name == "help-jsonl"
                 || case.name.starts_with("help-extra-word")
         })
@@ -73,6 +74,7 @@ fn usage_errors_match_golden() {
             !case.name.starts_with("accepted-") && !case.name.starts_with("trailing-help")
         })
     {
+        checked += 1;
         let output = cli(&home).args(&case.args).output().unwrap();
         let actual = (
             output.status.code().unwrap(),
@@ -87,6 +89,7 @@ fn usage_errors_match_golden() {
             ));
         }
     }
+    assert!(checked > 0, "expected at least one usage-error golden case");
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
 }
 
@@ -146,6 +149,18 @@ fn help_flag_prints_the_rendered_help() {
         .assert()
         .success()
         .stdout(root);
+    let expected_json = json_success_line("help", &help_catalog(&ctx));
+    cli(&home)
+        .args(["help", "--json"])
+        .assert()
+        .success()
+        .stdout(expected_json);
+    let expected_full = format!("{}\n", render_full_help(&ctx));
+    cli(&home)
+        .args(["help", "--full"])
+        .assert()
+        .success()
+        .stdout(expected_full);
 }
 
 /// 1.x parsed these and failed only for lack of credentials (exit 3), so the
@@ -154,11 +169,13 @@ fn help_flag_prints_the_rendered_help() {
 #[test]
 fn accepted_flag_spellings_reach_the_command() {
     let home = TempDir::new().unwrap();
+    let mut checked = 0usize;
     let mut mismatches = Vec::new();
     for case in golden_cases()
         .iter()
         .filter(|case| case.name.starts_with("accepted-"))
     {
+        checked += 1;
         assert_eq!(
             case.exit, 3,
             "{}: golden did not get past parsing",
@@ -174,6 +191,7 @@ fn accepted_flag_spellings_reach_the_command() {
             mismatches.push(format!("{} {:?}: {text}", case.name, case.args));
         }
     }
+    assert!(checked > 0, "expected at least one accepted-* golden case");
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
 }
 
@@ -282,6 +300,12 @@ fn auth_current(home: &TempDir, extra: &[&str]) -> serde_json::Value {
         .args(extra)
         .output()
         .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
@@ -360,6 +384,7 @@ fn create_refuses_a_copy_source_with_a_malformed_escape() {
         ])
         .output()
         .unwrap();
+    assert_eq!(output.status.code(), Some(4));
     let error: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(error["error"]["code"], "JOB_NOT_FOUND", "{error}");
 }

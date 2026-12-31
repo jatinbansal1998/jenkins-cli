@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { apiRequestUrls } from "./jenkins-pipeline-helpers";
+import { until } from "./jenkins-rest";
 import {
   cliLogFiles,
   findJobCachePath,
@@ -439,6 +441,31 @@ describe.skipIf(!integrationEnabled)(
             target: expect.objectContaining({ jobUrl: expect.any(String) }),
           },
         });
+        // Wait for the triggered rerun to finish so the single executor is
+        // idle before the next scenarios run.
+        await pollCli(
+          home,
+          [
+            "status",
+            "--job-url",
+            `${jenkinsUrl}/job/cli-structured-failure/`,
+            "--json",
+          ],
+          (result) => {
+            if (result.exitCode !== 0) return false;
+            const rerunBuild = (
+              JSON.parse(result.stdout) as {
+                data: { build?: { number: number; building: boolean } };
+              }
+            ).data.build;
+            return (
+              rerunBuild !== undefined &&
+              rerunBuild.number > failed.data.buildNumber &&
+              !rerunBuild.building
+            );
+          },
+          60_000,
+        );
 
         const denied = await runCliExpectFailure(home, ["nodes", "--json"], {
           JENKINS_API_TOKEN: "invalid-token",
@@ -2098,10 +2125,22 @@ describe.skipIf(!integrationEnabled)(
 
         const queuedItem = await triggerQueued("0");
         expect(queuedItem.queued).toBe(true);
-        const waitPromise = invokeCli(home, waitArgs(queuedItem.queueUrl));
-        // Give the wait a few polls while the build is still queued: that is
-        // when it used to settle for the previous build.
-        await Bun.sleep(1_000);
+        const queuedPath = new URL(queuedItem.queueUrl).pathname;
+        const beforeQueuePolls = (await apiRequestUrls(home)).filter((url) =>
+          url.includes(queuedPath),
+        ).length;
+        const waitPromise = invokeCli(home, [
+          ...waitArgs(queuedItem.queueUrl),
+          "--debug",
+        ]);
+        // Wait until `wait` has polled the queue item at least twice while the
+        // build is still queued: that is when it used to settle for the previous build.
+        await until(async () => {
+          const polls = (await apiRequestUrls(home)).filter((url) =>
+            url.includes(queuedPath),
+          ).length;
+          return polls - beforeQueuePolls >= 2 ? true : undefined;
+        });
         await runCli(home, ["cancel", "--build-url", slowBuildUrl!]);
         const waited = await waitPromise;
         expect(waited.exitCode, waited.output).toBe(0);
@@ -2280,7 +2319,13 @@ describe.skipIf(!integrationEnabled)(
             ]);
             await stageLogs.waitForOutput("restart-watch-started");
 
-            await gateway.restart();
+            await gateway.restart(async () => {
+              await Promise.all(
+                started.map((cli) =>
+                  cli.waitForOutput("Jenkins is unavailable, retrying"),
+                ),
+              );
+            });
             const [jsonBuilt, built, waited, ...followed] = await Promise.all([
               jsonBuild.finished,
               build.finished,
@@ -2358,7 +2403,7 @@ describe.skipIf(!integrationEnabled)(
  */
 function startRestartingGateway(): {
   root: string;
-  restart: () => Promise<void>;
+  restart: (waitForUnavailable: () => Promise<void>) => Promise<void>;
   stop: () => Promise<void>;
 } {
   let restarting = false;
@@ -2406,11 +2451,12 @@ function startRestartingGateway(): {
   const port = server.port!;
   return {
     root: `http://127.0.0.1:${port}/jenkins`,
-    async restart() {
-      // Shorter than the 15s a watch waits over its first two retries, so
-      // every watch recovers on its third try.
+    async restart(waitForUnavailable: () => Promise<void>) {
+      // Wait until every running watch/follow CLI has actually observed HTTP
+      // 503 before closing the listener to simulate ECONNREFUSED, then reopen
+      // within their retry window.
       restarting = true;
-      await Bun.sleep(8_000);
+      await waitForUnavailable();
       await server.stop(true);
       await Bun.sleep(6_000);
       restarting = false;

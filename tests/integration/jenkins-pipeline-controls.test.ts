@@ -7,7 +7,7 @@ import {
   git,
   writeProtectedProfile,
 } from "./jenkins-pipeline-helpers";
-import { post } from "./jenkins-rest";
+import { post, until } from "./jenkins-rest";
 import {
   integrationCliExecutable,
   integrationEnabled,
@@ -456,17 +456,26 @@ describe.skipIf(!integrationEnabled)(
           expect(waitText.output).toContain("PAUSED_PENDING_INPUT");
           expect(waitText.output).toContain("jenkins-cli input approve");
 
-          // Without --stop-on-input, `wait` prints one deduplicated hint and
-          // finishes SUCCESS once the pending input is approved.
+          // Without --stop-on-input, `wait` prints one deduplicated hint across
+          // multiple paused polls and finishes SUCCESS once approved.
+          const beforePolls = (await apiRequestUrls(home)).filter((url) =>
+            url.includes("/wfapi/pendingInputActions"),
+          ).length;
           const waiting = startCli(home, [
             "wait",
             "--build-url",
             buildUrl,
             "--interval",
             "300ms",
+            "--debug",
           ]);
           await waiting.waitForOutput("jenkins-cli input approve");
-          await Bun.sleep(700);
+          await until(async () => {
+            const polls = (await apiRequestUrls(home)).filter((url) =>
+              url.includes("/wfapi/pendingInputActions"),
+            ).length;
+            return polls - beforePolls >= 3 ? true : undefined;
+          });
           await runCli(home, [
             "input",
             "approve",
@@ -835,7 +844,7 @@ describe.skipIf(!integrationEnabled)(
         );
         expect(forced.data.targetType).toBe("build");
         expect(["stop", "term", "kill"]).toContain(forced.data.method ?? "");
-        await invokeCli(home, [
+        const aborted = await invokeCli(home, [
           "wait",
           "--job",
           "cli-restart-watch",
@@ -843,6 +852,11 @@ describe.skipIf(!integrationEnabled)(
           "30s",
           "--json",
         ]);
+        expect(aborted.exitCode, aborted.output).toBe(8);
+        expect(parseJson(aborted)).toMatchObject({
+          ok: true,
+          data: { result: "ABORTED" },
+        });
       });
     }, 180_000);
 
@@ -936,29 +950,27 @@ describe.skipIf(!integrationEnabled)(
         expect(diffText.stdout).toContain("Slowest tests (top 2):");
         expect(diffText.stdout).toContain("checkout > DiffTest > delta");
 
-        // First build has no previous build, so diff reports unavailable cleanly.
-        if (firstBuild === 1) {
-          const noPrev = parseJson<{
-            data: {
-              diff: {
-                previousBuild: null;
-                unavailableReason?: string;
-              };
+        // Build #1 has no previous build, so diff reports unavailable cleanly.
+        const noPrev = parseJson<{
+          data: {
+            diff: {
+              previousBuild: null;
+              unavailableReason?: string;
             };
-          }>(
-            await runCli(home, [
-              "tests",
-              "--job",
-              "cli-test-diff",
-              "--build",
-              String(firstBuild),
-              "--diff",
-              "--json",
-            ]),
-          );
-          expect(noPrev.data.diff.previousBuild).toBeNull();
-          expect(noPrev.data.diff.unavailableReason).toContain("No previous");
-        }
+          };
+        }>(
+          await runCli(home, [
+            "tests",
+            "--job",
+            "cli-test-diff",
+            "--build",
+            "1",
+            "--diff",
+            "--json",
+          ]),
+        );
+        expect(noPrev.data.diff.previousBuild).toBeNull();
+        expect(noPrev.data.diff.unavailableReason).toContain("No previous");
 
         // Previous completed build with NO test report degrades gracefully instead of failing.
         const noReportRun = await invokeCli(home, [

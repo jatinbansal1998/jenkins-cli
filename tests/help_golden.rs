@@ -5,6 +5,8 @@
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+use clap::CommandFactory;
+use jenkins_cli::cli::commands::Cli;
 use jenkins_cli::cli::help::{
     FULL_HELP_COMMANDS, HelpContext, help_catalog, render_full_help, render_help,
 };
@@ -95,11 +97,13 @@ fn every_command_help_matches_golden() {
         return;
     }
 
+    let mut checked = 0usize;
     let mut mismatches = Vec::new();
     for case in golden_cases() {
         let Some(path) = help_path_for_case(&case) else {
             continue;
         };
+        checked += 1;
         let rendered = format!("{}\n", render_help(&path, &ctx));
         if rendered != case.stdout {
             mismatches.push(format!(
@@ -108,6 +112,11 @@ fn every_command_help_matches_golden() {
             ));
         }
     }
+    assert!(
+        checked >= FULL_HELP_COMMANDS.len(),
+        "expected at least {} help golden cases, checked {checked}",
+        FULL_HELP_COMMANDS.len()
+    );
     assert!(
         mismatches.is_empty(),
         "{} of the help texts differ (run UPDATE_GOLDENS=1 cargo test --test help_golden if intentional):\n{}",
@@ -148,11 +157,38 @@ fn help_full_matches_golden() {
     assert_eq!(rendered, golden("help-full"));
 }
 
+fn collect_visible_command_paths(
+    cmd: &clap::Command,
+    prefix: &[String],
+    out: &mut Vec<Vec<String>>,
+) {
+    out.push(prefix.to_vec());
+    for sub in cmd.get_subcommands() {
+        if sub.is_hide_set() {
+            continue;
+        }
+        let mut next = prefix.to_vec();
+        next.push(sub.get_name().to_string());
+        collect_visible_command_paths(sub, &next, out);
+    }
+}
+
 #[test]
 fn catalog_covers_every_visible_command() {
+    let mut visible = Vec::new();
+    collect_visible_command_paths(&Cli::command(), &[], &mut visible);
+    visible.sort();
+
+    let mut catalog: Vec<Vec<String>> = help_catalog(&context())
+        .commands
+        .into_iter()
+        .map(|cmd| cmd.path)
+        .collect();
+    catalog.sort();
+
     assert_eq!(
-        FULL_HELP_COMMANDS.len(),
-        help_catalog(&context()).commands.len()
+        catalog, visible,
+        "FULL_HELP_COMMANDS / help_catalog must match every visible subcommand in Cli"
     );
 }
 
