@@ -44,6 +44,8 @@ jobs:
   build:
     needs: resolve
     uses: ./.github/workflows/release-build.yml
+    with:
+      macos_runner: ${{ vars.MACOS_RUNNER || 'macos-latest' }}
     permissions:
       contents: read
 
@@ -230,13 +232,17 @@ jobs:
         id: macos_runner
         shell: bash
         env:
+          MACOS_RUNNER: ${{ vars.MACOS_RUNNER }}
           AVREA_RESULT: ${{ needs.build-macos-avrea.result }}
         run: |
           set -euo pipefail
-          # If GitHub had no macOS runner during build and Avrea built the macOS
-          # binaries, route macOS asset validation to Avrea too so the same
-          # GitHub macOS outage cannot block publication.
-          if [ "$AVREA_RESULT" = "success" ]; then
+          # Honor MACOS_RUNNER when set; otherwise, if GitHub had no macOS
+          # runner during build and Avrea built the macOS binaries, route
+          # macOS asset validation to Avrea too so the same GitHub macOS
+          # outage cannot block publication.
+          if [ -n "$MACOS_RUNNER" ]; then
+            echo "runner=$MACOS_RUNNER" >> "$GITHUB_OUTPUT"
+          elif [ "$AVREA_RESULT" = "success" ]; then
             echo "runner=avrea-macos-26-8-vcpu" >> "$GITHUB_OUTPUT"
           else
             echo "runner=macos-latest" >> "$GITHUB_OUTPUT"

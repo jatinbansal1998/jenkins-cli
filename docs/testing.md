@@ -70,12 +70,15 @@ label, such as Avrea's `avrea-macos-26-8-vcpu`, and re-run the jobs. Those
 minutes are paid: delete the variable once the pull request is green. Runs on
 `main` always use GitHub.
 
-A release tag ignores the variable. It tries GitHub first, and GitHub cancels a
-macOS job it has no machine for after 15 minutes. If the tests and every other
-build passed, `release.yml` then builds only the missing macOS files on one
-Avrea machine and publishes. GitHub still marks that run failed, because of the
-cancelled jobs, so check the published files instead. The macOS check of the
-published files stays on GitHub.
+A release tag also honors `MACOS_RUNNER` when it is set, routing both the macOS
+release build and macOS release-asset validation to that runner immediately
+(delete the variable when done so future releases return to GitHub). When
+`MACOS_RUNNER` is unset, a release tag tries GitHub first, and GitHub cancels a
+macOS build job it has no machine for after 15 minutes. If the tests and every
+other build passed, `release.yml` then builds the missing macOS binaries and
+validates the packaged macOS asset on one Avrea machine before publishing.
+GitHub still marks that run failed because of the cancelled jobs, so check the
+published files instead.
 
 Windows runs only `tests/integration/jenkins-windows.test.ts`: login into
 Credential Manager, a watched build, its logs and artifacts, and logout. The
