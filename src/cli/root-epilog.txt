@@ -7,27 +7,27 @@ Examples:
       Trigger a build by fuzzy job name.
   $0 build https://jenkins.example.com/job/api/ --branch main --param ENV=staging --non-interactive
       Trigger by exact job URL with a custom parameter.
-  $0 status --job api --json
+  $0 status api --json
       Last build status as a JSON document.
-  $0 status --job api --build 128 --json
+  $0 status api --build 128 --json
       Status for one immutable build.
-  $0 wait --job api --timeout 30m --json
+  $0 wait api --timeout 30m --json
       Wait for the latest build to finish.
   $0 wait https://jenkins.example.com/job/api/128/ --json
       Wait for a build directly by its Jenkins URL (auto-detects build, job, or queue).
-  $0 logs --job api --jsonl
+  $0 logs api --jsonl
       Stream one compact JSON log event per line.
-  $0 logs --job api --tail 50 --follow
+  $0 logs api --tail 50 --follow
       Print the last 50 existing lines, then follow new output.
   $0 logs https://jenkins.example.com/job/api/128/ --stage Test
       Stream the uniquely named Pipeline stage from a build URL.
-  $0 tests --job api --failed
+  $0 tests api --failed
       Summarize the latest completed build's tests and show failures.
-  $0 status --job api --build 128 --changes --json
+  $0 status api --build 128 --changes --json
       Build status plus trigger causes and commits contained in one build.
-  $0 artifacts --job api --download --dest ./out --non-interactive
+  $0 artifacts api --download --dest ./out --non-interactive
       Download the last build's artifacts.
-  $0 input list --job deploy --build 128 --json
+  $0 input list deploy --build 128 --json
       Show the Pipeline input steps waiting on one exact build.
   $0 input approve https://jenkins.example.com/job/deploy/128/ --id ReleaseProd --yes
       Approve a parameterless input without a prompt (never without --yes).
@@ -35,20 +35,18 @@ Examples:
       Remove all locally stored credentials.
 
 Job selection (build, status, history, wait, logs, tests, artifacts, cancel, annotate, open, replay, input, job params, job config):
-  [job-name]        Job name/description (fuzzy match), or a Jenkins URL
-                    (auto-detected from its path: job URL on all commands;
-                    build URL on build-scoped commands; queue URL on wait,
-                    logs, and cancel)
-  --job <text>      Fuzzy match on job name or description (uses the local job cache)
-  The positional name and --job are equivalent; if both are passed, they must match.
-  A positional http(s):// URL skips the cache and cannot be combined with --job.
-  With no job argument or flag, an interactive job picker opens (requires a TTY).
+  [job-name]        Job name/description (fuzzy match via the local job cache),
+                    or a Jenkins URL (auto-detected from its path: job URL on
+                    all commands; build URL on build-scoped commands; queue URL
+                    on wait, logs, and cancel).
+  A positional http(s):// URL skips the cache.
+  With no job argument, an interactive job picker opens (requires a TTY).
 
 Exact build selection (build --rerun/--from-stage, status, wait, logs, tests, artifacts, cancel, annotate, open, replay, input):
   [job-name]        A positional Jenkins build URL (.../job/<name>/<n>/) or
                     queue URL (.../queue/item/<id>/, on wait/logs/cancel)
   --build <n|alias> Positive build number, or one of lastSuccessful, lastStable,
-                    lastFailed, lastCompleted; requires a job name, --job, or a
+                    lastFailed, lastCompleted; requires a job name or a
                     positional job URL (cannot be combined with a build/queue URL)
   Direct job/build/queue URLs must belong to the active Jenkins controller.
   Without an exact selector, each command keeps its documented latest behavior.
@@ -72,266 +70,28 @@ Scripting and AI agents:
   Run "$0 help --json" for the same catalog as one JSON document.
   Unsupported --json combinations fail with a clear message, never an unknown flag.
 
-Command-specific options:
-  list:
-    --search <text>  Search jobs by name or description
-    --refresh        Refresh the job cache from Jenkins [default: false]
-    --active-only    Show built jobs not marked disabled by Jenkins
-    --limit <n>      Print or return at most N jobs after filtering
-    --json           Output a single JSON document (implies non-interactive)
+Auth overrides (any command):
+  Pass --url, --user, and --token together for authenticated one-off runs, or
+  --url alone for anonymous read-only access. A positional Jenkins job, build,
+  or queue URL auto-matches a saved profile by host, or runs read-only
+  anonymously when no profile matches.
 
-  job params:
-    [job-name]       Job name, description, or Jenkins job URL
-    --job <text>     Job name or description
-    --json           Output a single JSON document (implies non-interactive)
+Read-only profiles (any command):
+  Make a profile read-only with "auth login --protected" (interactive login
+  asks and defaults to no) or by setting "protected": true in the config file.
+  Blocked without --confirm-protected: build, build --rerun, build --from-stage,
+  cancel, annotate, job create, job config --apply, replay, input approve/abort,
+  and the write actions reached from interactive menus (including rerunning a
+  job's last build). Read-only commands still work. A direct --url pointing at a
+  read-only profile's controller is read-only too. Blocked runs exit non-zero;
+  with --json they emit one document with code PROFILE_PROTECTED.
 
-  job config:
-    [job-name]       Job name, description, or Jenkins job or folder URL
-    --job <text>     Job name or description
-    --apply <file>   Replace the item's config.xml with this file (- for stdin)
-    --json           With --apply, output one update receipt
-    Without --apply, prints the item's raw config.xml to stdout.
-
-  job create:
-    <name>              Name for the new item
-    --config <file>     Path to a config.xml file for the new item (- for stdin)
-    --copy-from <job>   Job name or URL to copy the new item from
-    --folder-url <url>  Folder URL to create the item in (default: root)
-    --json              Output one creation receipt (implies non-interactive)
-    Exactly one of --config or --copy-from is required.
-    --copy-from saves the copy (and every job in a copied folder) so Jenkins
-    builds it; the receipt's "held" lists any job it still will not build.
-
-  build:
-    [job-name]             Job name, description, or Jenkins job/build URL
-    --job <text>           Job name or description
-    --rerun                Rerun the last failed build (or a build URL / --build) with its recorded parameters
-    --from-stage <stage>   Restart a completed Declarative Pipeline from a named stage
-    --build <n|alias>      Source build number or alias (with --rerun or --from-stage)
-    --branch <name>        Branch name to build
-    --branch-param <name>  Parameter name for the branch [default: BRANCH]
-    --param KEY=VALUE      Custom build parameter (repeatable)
-    --without-params       Trigger without parameters (non-interactive only)
-    --watch                Watch build status until completion [default: false]
-    --logs                 Stream console logs until completion; exit with build result
-    --stop-on-input        Stop watching and exit 10 when paused at an input step (with --watch)
-    --interval <dur>       Watch polling interval (e.g. 2s, 1m) [default: {watch_interval}]
-    --json                 Output one build receipt (implies non-interactive)
-
-  status:
-    [job-name]        Job name, description, or Jenkins job/build URL
-    --job <text>      Job name or description
-    --build <n|alias> Build number or alias such as lastSuccessful (with [job-name] or --job)
-    --changes         Include build trigger causes and SCM commits [default: false]
-    --limit <n>       Show at most N changes (with --changes) [default: 20]
-    --paths           Include each change's affected file paths (implies --changes)
-    --json            Output a single JSON document (implies non-interactive)
-
-  history:
-    [job-name]       Job name, description, or Jenkins job URL
-    --job <text>     Job name or description
-    --offset <n>     Skip N builds before showing a page [default: 0]
-    --limit <n>      Show N builds per page (one document with --json) [default: 5]
-    --json           Output a single JSON document (implies non-interactive)
-
-  wait:
-    [job-name]        Job name, description, or Jenkins job/build/queue URL
-    --job <text>      Job name or description
-    --build <n|alias> Build number or alias such as lastSuccessful (with [job-name] or --job)
-    --interval <dur>  Polling interval (e.g. 2s, 1m) [default: {watch_interval}]
-    --timeout <dur>   Overall wait deadline (e.g. 30m, 2h); not the request timeout
-    --stop-on-input   Stop waiting and exit 10 when paused at an input step
-    --json            Output a single JSON document (implies non-interactive)
-
-  logs:
-    [job-name]        Job name, description, or Jenkins job/build/queue URL
-    --job <text>      Job name or description
-    --build <n|alias> Build number or alias such as lastSuccessful (with [job-name] or --job)
-    --follow          Keep streaming logs until build completes [default: stdout is a TTY]
-    --poll <dur>      Polling interval when following [default: {log_poll}]
-    --tail <n>        Show only the last N existing lines
-    --since <value>   Show logs after a duration or ISO-8601 timestamp
-    --stage <name>    Show one uniquely named Pipeline stage
-    --stage-id <id>   Show one Pipeline stage or node by stable id
-    --failed          Show the failed stage and relevant error log
-    --plain           Strip ANSI, Jenkins metadata, and Pipeline framing
-    --no-timestamps   Strip leading bracketed timestamps
-    --grep <regex>    Show lines matching a JavaScript regular expression
-    --context <n>     Show N lines around each --grep match
-    --max-bytes <n>   Stop emitting after N bytes (e.g. 65536, 64KB, 1MB)
-    --max-lines <n>   Stop emitting after N lines
-    --jsonl           Stream one compact JSON event per line (raw text only;
-                      not combinable with --plain/--no-timestamps/--grep)
-
-  tests:
-    [job-name]        Job name, description, or Jenkins job/build URL
-    --job <text>      Job name or description
-    --build <n|alias> Build number or alias such as lastSuccessful (with [job-name] or --job)
-    --failed          Show failing cases, messages, and stack traces
-    --diff            Compare test outcomes against the previous completed build
-    --slowest <n>     Show the N slowest test cases
-    --json            Output a single JSON document (implies non-interactive)
-
-  artifacts:
-    [job-name]        Job name, description, or Jenkins job/build URL
-    --job <text>      Job name or description
-    --build <n|alias> Build number or alias such as lastSuccessful (with [job-name] or --job)
-    --download        Download artifacts, not just list them [default: false]
-    --dest <dir>      Destination directory for downloads [default: cwd]
-    --artifact <path> Only this relativePath (repeatable; implies --download)
-    --force           Overwrite existing files [default: false]
-    --json            Output listing or download summary as one JSON document
-
-  cancel:
-    [job-name]        Job name, description, or Jenkins job/build/queue URL
-    --job <text>      Job name or description
-    --build <n|alias> Build number or alias such as lastSuccessful (with [job-name] or --job)
-    --force           Escalate a running build from /stop to /term and /kill
-    --all             Cancel every running and queued build for the selected job
-    --json            Output one cancellation receipt
-
-  annotate:
-    [job-name]        Job name, description, or Jenkins job/build URL
-    --job <text>      Job name or description
-    --build <n|alias> Build number or alias such as lastSuccessful (with [job-name] or --job)
-    --name <text>     Set the build display name (empty string resets to #N)
-    --description <text> Set the build description (- reads stdin; empty clears)
-    --keep            Keep this build forever (--no-keep to allow log rotation)
-    --json            Output updated build metadata
-
-  queue:
-    --job <text>  Filter queued or running builds to a job name
-    --running     List running builds instead of queued items [default: false]
-    --json        Output normalized queue items or running builds
-
-  nodes:
-    --offline-only  Show only offline nodes [default: false]
-    --json          Output normalized nodes and executor summary
-
-  open:
-    [job-name]        Job name, description, or Jenkins job/build URL
-    --job <text>      Job name or description
-    --build <n|alias> Build number or alias such as lastSuccessful (with [job-name] or --job)
-    --logs            Open the build's console log page
-    --tests           Open the build's test report page
-    --json            Return the resolved URL without opening a browser
-
-  replay:
-    [job-name]        Job name, description, or Jenkins job/build URL
-    --job <text>      Job name or description
-    --build <n|alias> Build to replay (required with a job name or job URL)
-    --script <file>   Edited main script; - reads stdin
-    --loaded <NAME=file> Replace a script loaded with `load` (repeatable)
-    --print-script    Print the build's main script and exit
-    --print-loaded <NAME> Print one loaded script and exit
-    --follow          Stream the new build's logs; exit with its result
-    --json            Output source and new target receipt (with --follow,
-                      also the result)
-    The new build reuses the source build's parameters.
-
-  lint:
-    [file]            Jenkinsfile to check [default: ./Jenkinsfile]; - reads
-                      stdin
-    --json            Output the file, valid, and errors with line and column
-    Jenkins validates Declarative Pipelines only; a Scripted one fails with
-    JENKINSFILE_NOT_DECLARATIVE, and a controller without the Declarative
-    plugin with LINT_UNAVAILABLE.
-
-  input list / approve / abort:
-    [job-name]        Job name, description, or Jenkins job/build URL
-    --job <text>      Job name or description
-    --build <n|alias> Build number or alias such as lastSuccessful (with [job-name] or --job)
-    --id <id>         Pending input id (approve/abort; required when several
-                      are pending)
-    --yes             Skip confirmation (approve/abort). Required with
-                      --non-interactive or --json; neither flag alone submits.
-    --json            list: build identity plus pending actions (empty list
-                      when none). approve/abort: one receipt with a confirmed
-                      disposition; an unconfirmed submission is an error
-                      document with code INPUT_OUTCOME_UNKNOWN.
-    Without an exact selector, input targets the job's latest build. Approval
-    only supports parameterless inputs; parameterized inputs must be approved
-    in Jenkins, but can still be aborted here.
-
-  auth login:
-    --url <url>            Jenkins base URL
-    --user <name>          Jenkins username
-    --token <token>        Jenkins API token
-    --token-stdin          Read the API token from standard input
-                           [default: false]
-    --profile <name>       Profile name to create or update
-    --branch-param <name>  Branch parameter name [default: BRANCH]
-    --keychain             Store the token in the OS keychain when available
-                           [default: true; use --no-keychain for plaintext]
-    --protected            Make the profile read-only; use --no-protected to
-                           clear it. On an existing profile, passing only this
-                           toggles the flag; login otherwise asks, defaulting
-                           to no.
-
-  auth status:
-    --profile <name>  Check a named profile
-    --url <url>       Direct Jenkins base URL (use with --user and --token)
-    --user <name>     Direct Jenkins username (use with --url and --token)
-    --token <token>   Direct Jenkins API token (use with --url and --user)
-    --json            Output normalized diagnostics without secrets
-
-  auth profile management:
-    auth list                    List stored credential profiles
-    auth use <name>              Set the default profile
-    auth current                 Show resolved credentials (local, no network)
-    auth rename <old> <new>      Rename a profile (moves its keychain token)
-    auth logout                  Delete the active profile's local credentials
-    auth logout --profile <name> Delete a specific profile's local credentials
-    auth logout --all            Delete all profiles (logout never revokes the
-                                 Jenkins-side API token)
-
-  help:
-    --full  Print every command's full option reference [default: false]
-    --json  Output the command catalog as one JSON document
-
-  global auth overrides (any command):
-    --profile <name>  Use a named profile from config
-    --url <url>       One-off Jenkins base URL override (alone for anonymous reads)
-    --user <name>     One-off Jenkins username override
-    --token <token>   One-off Jenkins API token override
-    (pass --url, --user, and --token together for authenticated one-off runs;
-     pass --url alone for anonymous read-only access; passing a Jenkins job,
-     build, or queue URL positionally auto-matches a saved profile by host or
-     runs read-only anonymously when no profile matches)
-
-  read-only profiles (any command):
-    --confirm-protected  Allow builds, cancels, creates, config changes,
-                         reruns, replays, and input approvals or aborts on a
-                         read-only profile for this run only (never persisted)
-    Make a profile read-only with "auth login --protected" (interactive login
-    asks and defaults to no) or by setting "protected": true in the config file.
-    Blocked without the flag: build, build --rerun, build --from-stage, cancel,
-    annotate, job create, job config --apply, rerun last build, replay, input
-    approve/abort, and the same actions reached from list/build/status/history
-    menus. Everything that only reads (list, job params, job config, status,
-    wait, logs, tests, history, queue, nodes, open, artifacts,
-    replay --print-script, lint, input list, auth) still works. A direct --url pointing
-    at a read-only profile's controller is read-only too. Blocked runs exit
-    non-zero; with --json they emit one document with code PROFILE_PROTECTED.
-
-  network (any command):
-    --timeout <dur>  Per-request HTTP timeout (e.g. 30s, 2m; bare number is ms)
-                     [default: 10s]
-    --retries <n>    Transport retries for idempotent requests [default: 1];
-                     build triggers, creates, and input submits never retry
-    Under "wait", --timeout is the wait deadline; set the request timeout
-    with JENKINS_TIMEOUT_MS or the profile instead.
-
-  config/env:
-    JENKINS_USE_CRUMB / useCrumb  Jenkins CSRF crumb usage [default: enabled]
-    JENKINS_TIMEOUT_MS / timeoutMs  Per-request timeout (flag beats env beats profile)
-    JENKINS_RETRIES / retries  Transport retries (flag beats env beats profile)
-
-  update:
-    [tag]                  Install a specific version tag (e.g. v0.2.4)
-    --check                Check for updates; do not install [default: false]
-    --channel <name>       Set update channel (stable or prerelease)
-    --json                  Output update check data (requires --check)
+Network and config/env:
+  Under "wait", --timeout is the wait deadline; set the per-request HTTP
+  timeout with JENKINS_TIMEOUT_MS or the profile instead.
+  JENKINS_USE_CRUMB / useCrumb    Jenkins CSRF crumb usage [default: enabled]
+  JENKINS_TIMEOUT_MS / timeoutMs  Per-request timeout (flag beats env beats profile)
+  JENKINS_RETRIES / retries       Transport retries (flag beats env beats profile)
 
 Config directory: {config_dir}
   Override with JENKINS_CLI_CONFIG_DIR; otherwise XDG_CONFIG_HOME,
@@ -341,4 +101,4 @@ Cache files are separated by Jenkins URL. A missing cache is fetched on first
 use; a cache older than 3h is served immediately and refreshed in the
 background; only a missing cache and `list --refresh` wait on Jenkins.
 
-Run "$0 <command> --help" for full details.
+Run "$0 <command> --help" for command options, or "$0 help --full" for all commands.

@@ -132,12 +132,14 @@ async fn dispatch(
     if startup.help || startup.trailing_help || is_help {
         let mut cur = &root;
         let mut path = Vec::new();
-        for w in &startup.positionals {
-            let Some(sub) = cur.find_subcommand(w) else {
-                break;
-            };
-            cur = sub;
-            path.push(w.as_str());
+        if !(is_help && !startup.help) {
+            for w in &startup.positionals {
+                let Some(sub) = cur.find_subcommand(w) else {
+                    break;
+                };
+                cur = sub;
+                path.push(w.as_str());
+            }
         }
         output::write_stdout_always(&format!("{}\n", render_help(&path, help_ctx)));
         return Ok(0);

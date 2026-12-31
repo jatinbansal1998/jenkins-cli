@@ -154,10 +154,8 @@ fn invalid_usage(message: &str) -> CliError {
     CliError::usage(
         message,
         vec![
-            "Example: jenkins-cli replay --job api --build 25 --print-script > Jenkinsfile"
-                .to_string(),
-            "Then: jenkins-cli replay --job api --build 25 --script Jenkinsfile --follow"
-                .to_string(),
+            "Example: jenkins-cli replay api --build 25 --print-script > Jenkinsfile".to_string(),
+            "Then: jenkins-cli replay api --build 25 --script Jenkinsfile --follow".to_string(),
         ],
     )
 }

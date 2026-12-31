@@ -46,20 +46,20 @@ jenkins-cli wait https://jenkins.example.com/job/api/42/ --json
 jenkins-cli logs https://jenkins.example.com/job/api/42/ --failed --plain --max-bytes 64KB
 
 # What ran, did it pass, which stage failed, which commits shipped
-jenkins-cli history --job api --limit 10 --json
+jenkins-cli history api --limit 10 --json
 
 # Why did the last build fail (diff against previous build, plus top 5 slowest)
-jenkins-cli logs --job api --failed --plain --max-bytes 64KB
-jenkins-cli tests --job api --failed --diff --slowest 5 --json
+jenkins-cli logs api --failed --plain --max-bytes 64KB
+jenkins-cli tests api --failed --diff --slowest 5 --json
 
 # Download build artifacts with a structured JSON receipt
-jenkins-cli artifacts --job api --download --dest ./out --json
+jenkins-cli artifacts api --download --dest ./out --json
 
 # Search a log without reading all of it
-jenkins-cli logs --job api --build 42 --grep 'ERROR|Exception' --context 3 --plain --max-lines 200
+jenkins-cli logs api --build 42 --grep 'ERROR|Exception' --context 3 --plain --max-lines 200
 
 # Resolve or open a build's Jenkins page, console log, or test report
-jenkins-cli open --job api --build 42 --logs --json
+jenkins-cli open api --build 42 --logs --json
 
 # Trigger a build and wait for the result (exit code follows the build result;
 # add --stop-on-input to exit 10 when a Pipeline pauses at an input gate)
@@ -73,7 +73,7 @@ jenkins-cli build api --rerun --json
 jenkins-cli build api --build 42 --from-stage Deploy --watch --json
 
 # Pin a build and tag it with a display name and description
-jenkins-cli annotate --job api --build 42 --keep --name "v2.1.0" --description "Prod release" --json
+jenkins-cli annotate api --build 42 --keep --name "v2.1.0" --description "Prod release" --json
 
 # Cancel every running and queued build for a job
 jenkins-cli cancel api --all --json

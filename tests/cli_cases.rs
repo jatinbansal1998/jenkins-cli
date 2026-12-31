@@ -148,7 +148,15 @@ fn help_flag_prints_the_rendered_help() {
         .args(["--quiet", "--help"])
         .assert()
         .success()
-        .stdout(root);
+        .stdout(root.clone());
+    let help_sub = format!("{}\n", render_help(&["help"], &ctx));
+    assert_ne!(help_sub, root, "help --help must not duplicate root help");
+    assert!(help_sub.contains("--full"), "{help_sub}");
+    cli(&home)
+        .args(["help", "--help"])
+        .assert()
+        .success()
+        .stdout(help_sub);
     let expected_json = json_success_line("help", &help_catalog(&ctx));
     cli(&home)
         .args(["help", "--json"])
@@ -161,6 +169,39 @@ fn help_flag_prints_the_rendered_help() {
         .assert()
         .success()
         .stdout(expected_full);
+}
+
+/// Legacy flags hidden from `--help` still parse and reach the command until v4.
+#[test]
+fn hidden_legacy_flags_still_parse() {
+    let home = TempDir::new().unwrap();
+    for (args, expected_code, expected_text) in [
+        (&["status", "--job", "api"][..], 3, "Missing JENKINS_URL."),
+        (
+            &["status", "api", "--api-token", "tok"][..],
+            2,
+            "Incomplete Jenkins CLI credentials.",
+        ),
+        (&["--refresh"][..], 3, "Missing JENKINS_URL."),
+        (
+            &["--search", "api", "--limit", "5"][..],
+            3,
+            "Missing JENKINS_URL.",
+        ),
+    ] {
+        let output = cli(&home).args(args).output().unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            output.status.code(),
+            Some(expected_code),
+            "{args:?} failed unexpectedly: {text}"
+        );
+        assert!(text.contains(expected_text), "{args:?}: {text}");
+    }
 }
 
 /// 1.x parsed these and failed only for lack of credentials (exit 3), so the

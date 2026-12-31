@@ -44,8 +44,8 @@ History only:
   oldestRetainedBuild  Beside data: older builds were discarded";
 
 pub const REPLAY_HELP: &str = "Replay is the Replay button on a Jenkins build page. Edit the script locally and run it without committing:
-  $0 replay --job api --build 25 --print-script > Jenkinsfile
-  $0 replay --job api --build 25 --script Jenkinsfile --follow
+  $0 replay api --build 25 --print-script > Jenkinsfile
+  $0 replay api --build 25 --script Jenkinsfile --follow
 
 The new build reuses build 25's parameters; Jenkins cannot change them on a replay, so edit the script to try other values.
 Only the main script and scripts loaded with `load` can be replaced, not shared library code (@Library).
@@ -189,7 +189,6 @@ pub fn render_help(path: &[&str], ctx: &HelpContext) -> String {
 }
 
 fn render_help_with(root: &clap::Command, path: &[&str], ctx: &HelpContext) -> String {
-    let path: &[&str] = if path == ["help"] { &[] } else { path };
     let cmd = find_command(root, path).unwrap_or(root);
     let is_root = path.is_empty();
     let leaf = path.join(" ");
@@ -249,8 +248,6 @@ fn render_help_with(root: &clap::Command, path: &[&str], ctx: &HelpContext) -> S
             ROOT_EPILOG_TEMPLATE
                 .trim_end()
                 .replace("{build_metadata}", BUILD_METADATA_HELP)
-                .replace("{watch_interval}", "1s rising to 5s")
-                .replace("{log_poll}", "1s")
                 .replace("{config_dir}", &ctx.config_dir)
                 .replace("{cache_dir}", &ctx.cache_dir),
         )
@@ -271,44 +268,42 @@ fn option_entries(
     ctx: &HelpContext,
 ) -> Vec<HelpEntry> {
     let visible = |a: &&Arg| !a.is_hide_set() && !a.is_positional();
-    let redefining = if is_root {
-        root.find_subcommand("list").unwrap_or(root)
-    } else {
-        cmd
-    };
     let globals: Vec<&Arg> = root.get_arguments().filter(|a| a.is_global_set()).collect();
     let mut entries: Vec<HelpEntry> = globals
         .iter()
         .filter(|a| visible(a))
         .map(|g| {
-            let local = redefining
-                .get_arguments()
-                .find(|a| a.get_id() == g.get_id() && !a.is_global_set());
+            let local = (!is_root)
+                .then(|| {
+                    cmd.get_arguments()
+                        .find(|a| a.get_id() == g.get_id() && !a.is_global_set())
+                })
+                .flatten();
             option_entry(leaf, local.unwrap_or(g), ctx)
         })
         .collect();
-    let own = if is_root { root } else { cmd };
-    entries.extend(
-        own.get_arguments()
-            .filter(|a| visible(a) && !a.is_global_set())
-            .filter(|a| !globals.iter().any(|g| g.get_id() == a.get_id()))
-            .map(|a| option_entry(leaf, a, ctx)),
-    );
+    if !is_root {
+        entries.extend(
+            cmd.get_arguments()
+                .filter(|a| visible(a) && !a.is_global_set())
+                .filter(|a| !globals.iter().any(|g| g.get_id() == a.get_id()))
+                .map(|a| option_entry(leaf, a, ctx)),
+        );
+    }
     entries
 }
 
 fn render_commands(ui: &mut Ui, cmd: &clap::Command, path: &[&str], ctx: &HelpContext) {
-    let mut rows = Vec::new();
-    for sub in cmd.get_subcommands().filter(|s| !s.is_hide_set()) {
-        rows.push((
-            command_signature(sub),
-            sub.get_about().map(ToString::to_string).unwrap_or_default(),
-            false,
-        ));
-        if path.is_empty() && sub.get_name() == "list" {
-            rows.push(("$0".into(), "List Jenkins jobs (default)".into(), true));
-        }
-    }
+    let rows: Vec<(String, String)> = cmd
+        .get_subcommands()
+        .filter(|s| !s.is_hide_set())
+        .map(|sub| {
+            (
+                command_signature(sub),
+                sub.get_about().map(ToString::to_string).unwrap_or_default(),
+            )
+        })
+        .collect();
     if rows.is_empty() {
         return;
     }
@@ -320,20 +315,17 @@ fn render_commands(ui: &mut Ui, cmd: &clap::Command, path: &[&str], ctx: &HelpCo
     let modifier = format!("{}{parents}", ctx.script_name);
     let max_w = rows
         .iter()
-        .map(|(sig, _, _)| console::measure_text_width(&format!("{modifier} {sig}")) as i64)
+        .map(|(sig, _)| console::measure_text_width(&format!("{modifier} {sig}")) as i64)
         .max()
         .unwrap_or(0)
         .min(ctx.width / 2);
     let entries: Vec<HelpEntry> = rows
         .into_iter()
-        .map(|(sig, describe, is_default)| {
-            let shown = sig.strip_prefix("$0").unwrap_or(&sig).trim_start();
-            HelpEntry {
-                switches: format!("{} {parents}{shown}", ctx.script_name),
-                indent: 0,
-                describe,
-                extra: is_default.then(|| "[default]".to_string()),
-            }
+        .map(|(sig, describe)| HelpEntry {
+            switches: format!("{} {parents}{sig}", ctx.script_name),
+            indent: 0,
+            describe,
+            extra: None,
         })
         .collect();
     render_group(ui, "Commands:", &entries, ctx.width, Some(max_w));
