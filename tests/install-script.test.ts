@@ -31,37 +31,10 @@ const NEW_HASH = createHash("sha256").update(NEW_BINARY).digest("hex");
 const WRONG_HASH = createHash("sha256").update("tampered").digest("hex");
 
 let checksums = "";
+let binaryStatus = 200;
+let checksumsStatus = 200;
 let server: ReturnType<typeof Bun.serve>;
 let home: string;
-
-beforeAll(() => {
-  server = Bun.serve({
-    port: 0,
-    hostname: "127.0.0.1",
-    fetch(request) {
-      const name = new URL(request.url).pathname.split("/").pop();
-      if (name === "checksums.txt") {
-        return new Response(checksums);
-      }
-      return ASSET_NAMES.includes(name ?? "")
-        ? new Response(NEW_BINARY)
-        : new Response("not found", { status: 404 });
-    },
-  });
-});
-
-afterAll(async () => {
-  await server.stop(true);
-});
-
-beforeEach(async () => {
-  home = await mkdtemp(join(tmpdir(), "jenkins-install-script-"));
-  await writeFile(join(home, "jenkins-cli"), OLD_BINARY, { mode: 0o755 });
-});
-
-afterEach(async () => {
-  await rm(home, { recursive: true, force: true });
-});
 
 async function runInstall(): Promise<{ exitCode: number; output: string }> {
   const proc = Bun.spawn({
@@ -83,13 +56,58 @@ async function runInstall(): Promise<{ exitCode: number; output: string }> {
   return { exitCode, output: stdout + stderr };
 }
 
-function lines(hash: string): string {
-  return ASSET_NAMES.map((name) => `${hash}  ${name}\n`).join("");
+function lines(hash: string, prefix = "  "): string {
+  return ASSET_NAMES.map((name) => `${hash}${prefix}${name}\n`).join("");
 }
 
 describeUnix("install script checksum", () => {
+  beforeAll(() => {
+    server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch(request) {
+        const name = new URL(request.url).pathname.split("/").pop();
+        if (name === "checksums.txt") {
+          return checksumsStatus === 200
+            ? new Response(checksums)
+            : new Response("not found", { status: checksumsStatus });
+        }
+        if (ASSET_NAMES.includes(name ?? "")) {
+          return binaryStatus === 200
+            ? new Response(NEW_BINARY)
+            : new Response("not found", { status: binaryStatus });
+        }
+        return new Response("not found", { status: 404 });
+      },
+    });
+  });
+
+  afterAll(async () => {
+    await server.stop(true);
+  });
+
+  beforeEach(async () => {
+    binaryStatus = 200;
+    checksumsStatus = 200;
+    home = await mkdtemp(join(tmpdir(), "jenkins-install-script-"));
+    await writeFile(join(home, "jenkins-cli"), OLD_BINARY, { mode: 0o755 });
+  });
+
+  afterEach(async () => {
+    await rm(home, { recursive: true, force: true });
+  });
+
   test("installs a download that matches checksums.txt", async () => {
     checksums = lines(NEW_HASH);
+    const { exitCode, output } = await runInstall();
+    expect(output).toContain("Verified SHA-256 checksum");
+    expect(output).toContain("9.9.9");
+    expect(exitCode).toBe(0);
+    expect(await readFile(join(home, "jenkins-cli"), "utf8")).toBe(NEW_BINARY);
+  });
+
+  test("accepts uppercase hex and binary-mode asterisk prefix in checksums.txt", async () => {
+    checksums = lines(NEW_HASH.toUpperCase(), " *");
     const { exitCode, output } = await runInstall();
     expect(output).toContain("Verified SHA-256 checksum");
     expect(exitCode).toBe(0);
@@ -112,4 +130,18 @@ describeUnix("install script checksum", () => {
       );
     },
   );
+
+  test("fails cleanly when the binary or checksums download returns 404", async () => {
+    checksums = lines(NEW_HASH);
+    binaryStatus = 404;
+    const missingBinary = await runInstall();
+    expect(missingBinary.exitCode).toBe(1);
+    expect(await readFile(join(home, "jenkins-cli"), "utf8")).toBe(OLD_BINARY);
+
+    binaryStatus = 200;
+    checksumsStatus = 404;
+    const missingChecksums = await runInstall();
+    expect(missingChecksums.exitCode).toBe(1);
+    expect(await readFile(join(home, "jenkins-cli"), "utf8")).toBe(OLD_BINARY);
+  });
 });

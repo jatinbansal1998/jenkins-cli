@@ -390,6 +390,152 @@ describe.skipIf(!jenkinsUrl)("past fixes on real Jenkins", () => {
         ANON_ENV,
       );
       expect(autoMatched.exitCode, autoMatched.output).toBe(0);
+
+      // 4) View-prefixed URLs and mutating commands work via positional URLs;
+      //    trailing sub-pages like `/console` are rejected with exit 2.
+      const viewBuildUrl = `${jenkinsUrl}/view/all/job/cli-smoke/${smokeBuildNumber}/`;
+      const resolvedView = await invokeCli(
+        home,
+        ["status", viewBuildUrl, "--json"],
+        ANON_ENV,
+      );
+      expect(resolvedView.exitCode, resolvedView.output).toBe(0);
+
+      const consoleBuildUrl = `${smokeBuildUrl}console`;
+      const rejectedSubpage = await invokeCli(
+        home,
+        ["status", consoleBuildUrl, "--json"],
+        ANON_ENV,
+      );
+      expect(rejectedSubpage.exitCode, rejectedSubpage.output).toBe(2);
+      expect(JSON.parse(rejectedSubpage.stdout).error.code).toBe(
+        "INVALID_BUILD_SELECTOR",
+      );
+
+      const annotated = await invokeCli(
+        home,
+        ["annotate", smokeBuildUrl, "--name", "positional-url-tag", "--json"],
+        ANON_ENV,
+      );
+      expect(annotated.exitCode, annotated.output).toBe(0);
+      expect(JSON.parse(annotated.stdout).data.displayName).toBe(
+        "positional-url-tag",
+      );
+
+      const triggered = await invokeCli(
+        home,
+        ["build", `${jenkinsUrl}/job/cli-no-params/`, "--watch", "--json"],
+        ANON_ENV,
+      );
+      expect(triggered.exitCode, triggered.output).toBe(0);
+      expect(JSON.parse(triggered.stdout).data.result).toBe("SUCCESS");
+
+      const queuedAgain = await post("/job/cli-always-queued/build");
+      expect(queuedAgain.status).toBe(201);
+      const cancelQueueId = queuedAgain.headers
+        .get("location")!
+        .match(/item\/(\d+)/)![1]!;
+      const queuedUrl = `${jenkinsUrl}/queue/item/${cancelQueueId}/`;
+      const cancelledPositional = await invokeCli(
+        home,
+        ["cancel", queuedUrl, "--json"],
+        ANON_ENV,
+      );
+      expect(cancelledPositional.exitCode, cancelledPositional.output).toBe(0);
+      expect(JSON.parse(cancelledPositional.stdout).data.targetType).toBe(
+        "queue",
+      );
     });
   }, 120_000);
+
+  test("proxy WAF 403 is distinguished from real Jenkins 403 against the controller", async () => {
+    const akamaiHtml =
+      "<HTML><HEAD><TITLE>Access Denied</TITLE></HEAD><BODY><H1>Access Denied</H1>Reference&#32;&#35;18&#46;demo<BR>https&#58;&#47;&#47;errors&#46;edgesuite&#46;net&#47;18&#46;demo</BODY></HTML>";
+    let blockWithWaf = true;
+    const proxy = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        if (blockWithWaf) {
+          return new Response(akamaiHtml, {
+            status: 403,
+            headers: {
+              "content-type": "text/html",
+              server: "AkamaiGHost",
+            },
+          });
+        }
+        const incoming = new URL(request.url);
+        const target = new URL(jenkinsUrl!);
+        target.pathname = incoming.pathname;
+        target.search = incoming.search;
+        const headers = new Headers(request.headers);
+        headers.delete("host");
+        const response = await fetch(target, {
+          method: request.method,
+          headers,
+          redirect: "manual",
+        });
+        const responseHeaders = new Headers(response.headers);
+        responseHeaders.delete("content-length");
+        responseHeaders.delete("content-encoding");
+        return new Response(await response.arrayBuffer(), {
+          status: response.status,
+          headers: responseHeaders,
+        });
+      },
+    });
+    try {
+      const proxiedRoot = `${proxy.url.origin}/jenkins`;
+      await withCliHome(async (home) => {
+        // 1) Proxy/WAF 403 (no X-Jenkins header): decoded entities + VPN/WAF guidance.
+        const waf = await invokeCli(home, ["list", "--refresh", "--json"], {
+          JENKINS_URL: proxiedRoot,
+        });
+        expect(waf.exitCode, waf.output).toBe(3);
+        const wafDoc = JSON.parse(waf.stdout) as {
+          error: { code: string; message: string; hints: string[] };
+        };
+        expect(wafDoc.error.code).toBe("JENKINS_AUTH_ERROR");
+        expect(wafDoc.error.message).toContain(
+          "A proxy or firewall in front of Jenkins returned HTTP 403",
+        );
+        expect(wafDoc.error.message).toContain("Reference #18.demo");
+        expect(wafDoc.error.message).not.toContain("&#35;");
+        expect(wafDoc.error.hints.join("\n")).toContain(
+          "WAF, CDN, or IP allowlist",
+        );
+
+        // 2) Real Jenkins 403 (from read-only reader trying to create a job):
+        //    carries X-Jenkins, so it must NOT be misclassified as a proxy block.
+        blockWithWaf = false;
+        const realDenied = await invokeCli(
+          home,
+          [
+            "job",
+            "create",
+            "cli-waf-check-denied",
+            "--copy-from",
+            "cli-smoke",
+            "--json",
+          ],
+          {
+            JENKINS_URL: proxiedRoot,
+            JENKINS_USER: process.env.JENKINS_INTEGRATION_READER_USER!,
+            JENKINS_API_TOKEN: process.env.JENKINS_INTEGRATION_READER_TOKEN!,
+          },
+        );
+        expect(realDenied.exitCode, realDenied.output).toBe(3);
+        const realDoc = JSON.parse(realDenied.stdout) as {
+          error: { code: string; message: string };
+        };
+        expect(realDoc.error.code).toBe("JENKINS_AUTH_ERROR");
+        expect(realDoc.error.message).not.toContain(
+          "A proxy or firewall in front of Jenkins",
+        );
+      });
+    } finally {
+      await proxy.stop(true);
+    }
+  }, 90_000);
 });

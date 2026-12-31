@@ -13,23 +13,14 @@ use wiremock::matchers::{method, path, path_regex, query_param, query_param_cont
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 /// The binary with only synthetic credentials in a clean environment.
+/// Seeds `update-state.json` via `anon_cli` so no test spawns a detached
+/// version-policy refresh against live GitHub while its `TempDir` is dropped.
 fn cli(home: &TempDir, server: &MockServer) -> Command {
-    let mut command = Command::cargo_bin("jenkins-cli").unwrap();
+    let mut command = anon_cli(home);
     command
-        .env_clear()
-        .env("HOME", home.path())
-        .env("NO_COLOR", "1")
-        .env("JENKINS_CLI_KEYRING_BACKEND", "null")
-        .env("JENKINS_CLI_CONFIG_DIR", home.path().join("config"))
-        .env("XDG_CACHE_HOME", home.path().join("cache"))
         .env("JENKINS_URL", server.uri())
         .env("JENKINS_USER", "ci")
         .env("JENKINS_API_TOKEN", "synthetic-token");
-    // Winsock cannot load its provider without SystemRoot, so on Windows a
-    // cleared environment turns every connect into a network error.
-    if let Some(root) = std::env::var_os("SystemRoot") {
-        command.env("SystemRoot", root);
-    }
     command
 }
 
@@ -96,7 +87,7 @@ async fn an_artifact_path_outside_dest_is_refused_before_it_is_downloaded() {
         .output()
         .unwrap();
     let stderr = String::from_utf8(output.stderr).unwrap();
-    assert_ne!(output.status.code(), Some(0));
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert!(
         stderr.contains(&format!("ERROR: Unsafe artifact path: {escaping}.")),
         "{stderr}"
@@ -540,13 +531,18 @@ async fn anonymous_read_commands_work_without_credentials_or_authorization_heade
         })))
         .mount(&server)
         .await;
-    Mock::given(method("GET"))
-        .and(path("/queue/api/json"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "items": []
-        })))
-        .mount(&server)
-        .await;
+    let queue_empty = recorded("queue-empty");
+    serve(
+        &server,
+        "/queue/api/json",
+        queue_empty["response"]["status"].as_u64().unwrap() as u16,
+        &queue_empty,
+        queue_empty["response"]["body"]
+            .as_str()
+            .unwrap()
+            .to_string(),
+    )
+    .await;
     Mock::given(method("GET"))
         .and(path("/computer/api/json"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -857,18 +853,27 @@ async fn mutating_commands_refuse_anonymous_sessions_before_contacting_jenkins()
 
 #[tokio::test]
 async fn url_first_resolution_auto_matches_profiles_and_keeps_public_urls_anonymous() {
+    let status_recording = recorded("build-status");
+    let build_body = |number: i64, url: String| {
+        let mut body: serde_json::Value =
+            serde_json::from_str(status_recording["response"]["body"].as_str().unwrap()).unwrap();
+        body["number"] = number.into();
+        body["building"] = false.into();
+        body["result"] = "SUCCESS".into();
+        body["url"] = url.into();
+        body.to_string()
+    };
+
     let public_server = MockServer::start().await;
     let public_uri = public_server.uri();
-    Mock::given(method("GET"))
-        .and(path("/job/app/42/api/json"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "number": 42,
-            "building": false,
-            "result": "SUCCESS",
-            "url": format!("{public_uri}/job/app/42/")
-        })))
-        .mount(&public_server)
-        .await;
+    serve(
+        &public_server,
+        "/job/app/42/api/json",
+        status_recording["response"]["status"].as_u64().unwrap() as u16,
+        &status_recording,
+        build_body(42, format!("{public_uri}/job/app/42/")),
+    )
+    .await;
     Mock::given(method("GET"))
         .and(path("/job/app/42/wfapi/describe"))
         .respond_with(ResponseTemplate::new(404))
@@ -877,16 +882,14 @@ async fn url_first_resolution_auto_matches_profiles_and_keeps_public_urls_anonym
 
     let staging_server = MockServer::start().await;
     let staging_uri = staging_server.uri();
-    Mock::given(method("GET"))
-        .and(path("/job/api/7/api/json"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "number": 7,
-            "building": false,
-            "result": "SUCCESS",
-            "url": format!("{staging_uri}/job/api/7/")
-        })))
-        .mount(&staging_server)
-        .await;
+    serve(
+        &staging_server,
+        "/job/api/7/api/json",
+        status_recording["response"]["status"].as_u64().unwrap() as u16,
+        &status_recording,
+        build_body(7, format!("{staging_uri}/job/api/7/")),
+    )
+    .await;
     Mock::given(method("GET"))
         .and(path("/job/api/7/wfapi/describe"))
         .respond_with(ResponseTemplate::new(404))
@@ -1095,37 +1098,41 @@ async fn positional_resource_urls_auto_detect_kind_resolve_profiles_and_reject_c
         .mount(&public_server)
         .await;
 
-    // Queue item that already transitioned to build #42.
-    Mock::given(method("GET"))
-        .and(path("/queue/item/9/api/json"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "id": 9,
-            "cancelled": false,
-            "task": {
-                "name": "app",
-                "url": format!("{public_uri}/job/app/")
-            },
-            "executable": {
-                "number": 42,
-                "url": format!("{public_uri}/job/app/42/")
-            }
-        })))
-        .mount(&public_server)
-        .await;
+    // Queue item that already transitioned to build #42 (rebased from recorded fixture).
+    let started_recording = recorded("queue-item-started");
+    let mut started_item: serde_json::Value =
+        serde_json::from_str(started_recording["response"]["body"].as_str().unwrap()).unwrap();
+    started_item["id"] = 9.into();
+    started_item["task"]["name"] = "app".into();
+    started_item["task"]["url"] = format!("{public_uri}/job/app/").into();
+    started_item["executable"]["number"] = 42.into();
+    started_item["executable"]["url"] = format!("{public_uri}/job/app/42/").into();
+    serve(
+        &public_server,
+        "/queue/item/9/api/json",
+        started_recording["response"]["status"].as_u64().unwrap() as u16,
+        &started_recording,
+        started_item.to_string(),
+    )
+    .await;
 
     // Separate staging controller matched via saved profile.
     let staging_server = MockServer::start().await;
     let staging_uri = staging_server.uri();
-    Mock::given(method("GET"))
-        .and(path("/job/api/7/api/json"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "number": 7,
-            "building": false,
-            "result": "SUCCESS",
-            "url": format!("{staging_uri}/job/api/7/")
-        })))
-        .mount(&staging_server)
-        .await;
+    let mut staging_status: serde_json::Value =
+        serde_json::from_str(status_recording["response"]["body"].as_str().unwrap()).unwrap();
+    staging_status["number"] = 7.into();
+    staging_status["building"] = false.into();
+    staging_status["result"] = "SUCCESS".into();
+    staging_status["url"] = format!("{staging_uri}/job/api/7/").into();
+    serve(
+        &staging_server,
+        "/job/api/7/api/json",
+        status_recording["response"]["status"].as_u64().unwrap() as u16,
+        &status_recording,
+        staging_status.to_string(),
+    )
+    .await;
     Mock::given(method("GET"))
         .and(path("/job/api/7/wfapi/describe"))
         .respond_with(ResponseTemplate::new(404))
@@ -1553,5 +1560,169 @@ async fn real_jenkins_403_with_x_jenkins_header_is_not_misclassified_as_proxy_bl
     assert!(
         !message.contains("Access Denied Access Denied"),
         "{message}"
+    );
+}
+
+#[tokio::test]
+async fn body_only_akamai_403_without_server_header_and_anonymous_waf_are_classified_as_proxy_blocks()
+ {
+    // No `Server: AkamaiGHost` header: exercises the body-only Akamai fallback
+    // (`errors.edgesuite.net` / `Access Denied` + `Reference #`) and verifies
+    // multi-word subcommands are logged cleanly.
+    let body_only_html = "<HTML><HEAD><TITLE>Access Denied</TITLE></HEAD><BODY><H1>Access Denied</H1>Reference&#32;&#35;18&#46;abcd<BR>https&#58;&#47;&#47;errors&#46;edgesuite&#46;net&#47;18&#46;abcd</BODY></HTML>";
+    let server = MockServer::start().await;
+    let uri = server.uri();
+    Mock::given(method("GET"))
+        .and(path("/job/app/api/json"))
+        .respond_with(
+            ResponseTemplate::new(403)
+                .insert_header("content-type", "text/html")
+                .set_body_string(body_only_html),
+        )
+        .mount(&server)
+        .await;
+
+    // 1) Authenticated multi-word command (`job params`): body-only Akamai 403
+    //    must still be reported as a proxy/WAF block and logged as `job params`.
+    let auth_home = TempDir::new().unwrap();
+    let job_url = format!("{uri}/job/app/");
+    let auth_out = cli(&auth_home, &server)
+        .args(["job", "params", &job_url, "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(auth_out.status.code(), Some(3));
+    let auth_doc: serde_json::Value = serde_json::from_slice(&auth_out.stdout).unwrap();
+    let auth_msg = auth_doc["error"]["message"].as_str().unwrap();
+    assert!(
+        auth_msg.starts_with("A proxy or firewall in front of Jenkins returned HTTP 403"),
+        "{auth_msg}"
+    );
+    assert!(auth_msg.contains("Reference #18.abcd"), "{auth_msg}");
+    let log_dir = auth_home.path().join("config");
+    let log_file = std::fs::read_dir(&log_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("error-") && n.ends_with(".log"))
+        })
+        .expect("error log written");
+    let log_text = std::fs::read_to_string(log_file).unwrap();
+    assert!(log_text.contains("\n  command: job params\n"), "{log_text}");
+
+    // 2) Anonymous request hitting a WAF 403 must surface VPN/WAF hints, not
+    //    tell the user to run `auth login`.
+    let anon_home = TempDir::new().unwrap();
+    let anon_out = anon_cli(&anon_home)
+        .args(["job", "params", &job_url, "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(anon_out.status.code(), Some(3));
+    let anon_doc: serde_json::Value = serde_json::from_slice(&anon_out.stdout).unwrap();
+    let anon_msg = anon_doc["error"]["message"].as_str().unwrap();
+    let anon_hints = anon_doc["error"]["hints"].to_string();
+    assert!(
+        anon_msg.starts_with("A proxy or firewall in front of Jenkins returned HTTP 403"),
+        "{anon_msg}"
+    );
+    assert!(
+        anon_hints.contains("WAF, CDN, or IP allowlist"),
+        "{anon_hints}"
+    );
+    assert!(!anon_hints.contains("auth login"), "{anon_hints}");
+}
+
+#[tokio::test]
+async fn positional_url_enforces_cross_controller_profile_and_protected_profile_guards() {
+    let status_recording = recorded("build-status");
+    let protected_server = MockServer::start().await;
+    let protected_uri = protected_server.uri();
+    let mut protected_status: serde_json::Value =
+        serde_json::from_str(status_recording["response"]["body"].as_str().unwrap()).unwrap();
+    protected_status["number"] = 12.into();
+    protected_status["building"] = false.into();
+    protected_status["result"] = "SUCCESS".into();
+    protected_status["url"] = format!("{protected_uri}/job/prod/12/").into();
+    serve(
+        &protected_server,
+        "/job/prod/12/api/json",
+        status_recording["response"]["status"].as_u64().unwrap() as u16,
+        &status_recording,
+        protected_status.to_string(),
+    )
+    .await;
+    Mock::given(method("GET"))
+        .and(path("/job/prod/12/wfapi/describe"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&protected_server)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&protected_server)
+        .await;
+
+    let home = TempDir::new().unwrap();
+    let config_dir = home.path().join("config");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    std::fs::write(
+        config_dir.join("jenkins-cli-config.json"),
+        serde_json::json!({
+            "version": 2,
+            "defaultProfile": "work",
+            "profiles": {
+                "work": {
+                    "jenkinsUrl": "https://work.internal.example",
+                    "jenkinsUser": "alice",
+                    "jenkinsApiToken": "work-token"
+                },
+                "prod": {
+                    "jenkinsUrl": protected_uri,
+                    "jenkinsUser": "ops",
+                    "jenkinsApiToken": "prod-token",
+                    "protected": true
+                }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let prod_build_url = format!("{protected_uri}/job/prod/12/");
+
+    // 1) Explicit `--profile work` with a positional URL on another controller is rejected.
+    let mismatch = anon_cli(&home)
+        .args(["status", "--profile", "work", &prod_build_url, "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(mismatch.status.code(), Some(2));
+    let mismatch_doc: serde_json::Value = serde_json::from_slice(&mismatch.stdout).unwrap();
+    assert_eq!(
+        mismatch_doc["error"]["code"], "CROSS_CONTROLLER_URL",
+        "{mismatch_doc}"
+    );
+
+    // 2) Positional URL auto-matches the read-only `prod` profile: reads succeed,
+    //    writes are refused with exit 5 (`PROFILE_PROTECTED`) before any POST.
+    let read_ok = anon_cli(&home)
+        .args(["status", &prod_build_url, "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        read_ok.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&read_ok.stderr)
+    );
+    let cancel_blocked = anon_cli(&home)
+        .args(["cancel", &prod_build_url, "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(cancel_blocked.status.code(), Some(5));
+    let cancel_doc: serde_json::Value = serde_json::from_slice(&cancel_blocked.stdout).unwrap();
+    assert_eq!(
+        cancel_doc["error"]["code"], "PROFILE_PROTECTED",
+        "{cancel_doc}"
     );
 }

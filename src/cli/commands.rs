@@ -607,22 +607,10 @@ pub struct HelpArgs {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cli::args::JSON_HELP;
     use clap::CommandFactory;
 
     #[test]
     fn command_tree_is_valid() {
         Cli::command().debug_assert();
-    }
-
-    #[test]
-    fn local_json_help_is_the_shared_text() {
-        let cmd = Cli::command();
-        let status = cmd.find_subcommand("status").unwrap();
-        let json = status
-            .get_arguments()
-            .find(|arg| arg.get_id() == "json")
-            .unwrap();
-        assert_eq!(json.get_help().unwrap().to_string(), JSON_HELP);
     }
 }

@@ -25,13 +25,17 @@ test("preserves hyperlink text while removing terminal formatting", () => {
 });
 
 test("bounds a stalled native CLI process", async () => {
+  const started = Date.now();
   const result = await runNativeExecutable({
     executable: process.execPath,
-    args: ["-e", "await Bun.sleep(1500)"],
+    args: ["-e", "setInterval(() => {}, 1000)"],
     env: process.env,
     timeoutMs: 100,
   });
+  const elapsed = Date.now() - started;
   expect(result.exitCode).not.toBe(0);
+  expect(elapsed).toBeGreaterThanOrEqual(80);
+  expect(elapsed).toBeLessThan(1_000);
 });
 
 describe("interactive integration line matching", () => {
@@ -120,6 +124,14 @@ describe("integration suite and mutation canary invariants", () => {
       (name) => !runnerSources.includes(`"tests/integration/${name}"`),
     );
     expect(unregistered).toEqual([]);
+
+    const sharded = INTEGRATION_SHARDS.flat();
+    expect(new Set(sharded).size).toBe(sharded.length);
+    for (const path of sharded) {
+      expect(await Bun.file(path).exists(), `missing shard file ${path}`).toBe(
+        true,
+      );
+    }
   });
 
   test("selectShardTests accepts single and comma-separated shards and rejects invalid input", () => {
@@ -147,8 +159,13 @@ describe("integration suite and mutation canary invariants", () => {
   test("every contract and network mutation canary snippet matches its target file once", async () => {
     const mutations = [...CONTRACT_MUTATIONS, ...NETWORK_MUTATIONS];
     expect(mutations.length).toBeGreaterThan(0);
+    expect(new Set(mutations.map((m) => m.name)).size).toBe(mutations.length);
 
     for (const mutation of mutations) {
+      expect(
+        mutation.replacement,
+        `Mutation "${mutation.name}" must change its target snippet`,
+      ).not.toBe(mutation.original);
       const source = (await Bun.file(join(mutation.file)).text()).replaceAll(
         "\r\n",
         "\n",

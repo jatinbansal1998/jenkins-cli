@@ -37,8 +37,10 @@ function isRunning(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    if (code === "ESRCH") return false;
+    throw error;
   }
 }
 
@@ -62,19 +64,43 @@ describe("bounded test runner", () => {
     expect(exitCodeForSignal(35)).toBe(163);
   });
 
-  test("rejects a run without both limits", () => {
+  test("rejects a run without both limits or with invalid values", () => {
     expect(() => parseArguments(["--minutes", "1", "--", "bun"])).toThrow(
       "Usage:",
     );
     expect(() => parseArguments(["--memory", "1G", "--", "bun"])).toThrow(
       "Usage:",
     );
+    expect(() =>
+      parseArguments(["--minutes", "0", "--memory", "1G", "--", "bun"]),
+    ).toThrow("--minutes");
+    expect(() =>
+      parseArguments(["--minutes", "1", "--memory", "100", "--", "bun"]),
+    ).toThrow("--memory");
+    expect(() =>
+      parseArguments(["--minutes", "1", "--memory", "1G", "bun"]),
+    ).toThrow("Usage:");
     expect(
       parseArguments(["--minutes", "1", "--memory", "1G", "--", "bun", "test"]),
     ).toEqual({
       limits: { minutes: 1, memory: "1G" },
       command: ["bun", "test"],
     });
+  });
+
+  test("passes through normal exit codes and output", async () => {
+    const ok = await runBounded(
+      ["--minutes", "1", "--memory", "1G"],
+      [process.execPath, "-e", 'console.log("bounded-ok")'],
+    );
+    expect(ok.exitCode).toBe(0);
+    expect(ok.stdout.trim()).toBe("bounded-ok");
+
+    const failed = await runBounded(
+      ["--minutes", "1", "--memory", "1G"],
+      [process.execPath, "-e", "process.exit(42)"],
+    );
+    expect(failed.exitCode).toBe(42);
   });
 
   test.skipIf(process.platform === "win32")(
@@ -90,6 +116,7 @@ describe("bounded test runner", () => {
       expect(result.exitCode).toBe(124);
       expect(result.stderr).toContain("ran past 0.02 min");
       expect(Date.now() - started).toBeLessThan(10_000);
+      expect(Number.isInteger(backgroundPid) && backgroundPid > 0).toBe(true);
       expect(await isGoneWithin(backgroundPid, 5_000)).toBe(true);
     },
     20_000,
@@ -109,7 +136,7 @@ describe("bounded test runner", () => {
         );
         await chmod(systemdRun, 0o755);
         const result = await runBounded(
-          ["--minutes", "0.02", "--memory", "1G"],
+          ["--minutes", "0.005", "--memory", "1G"],
           ["sleep", "30"],
           { ...process.env, PATH: `${fakeBin}:${process.env.PATH ?? ""}` },
         );

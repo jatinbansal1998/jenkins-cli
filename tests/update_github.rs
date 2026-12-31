@@ -760,3 +760,168 @@ async fn storage_origin_429_does_not_trigger_authenticated_api_retry() {
     assert_eq!(api_requests.len(), 1);
     assert!(!api_requests[0].headers.contains_key("authorization"));
 }
+
+#[tokio::test]
+async fn body_only_403_rate_limit_and_token_retry_rate_limit_and_transport_errors() {
+    // 1) Body-only 403 rate limit (no x-ratelimit-remaining / retry-after headers).
+    {
+        let api = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(repo_path("releases/latest")))
+            .respond_with(
+                ResponseTemplate::new(403)
+                    .insert_header("content-type", "application/json")
+                    .set_body_json(serde_json::json!({
+                        "message": "API rate limit exceeded for 203.0.113.10."
+                    })),
+            )
+            .expect(1)
+            .mount(&api)
+            .await;
+        let logs = TempDir::new().unwrap();
+        let logger = Logger::new(logs.path().to_path_buf(), VERSION);
+        let github = GitHub::new(&api.uri(), VERSION, None, &logger).unwrap();
+
+        let error = github.latest_release(Channel::Stable).await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::UpdateFailed);
+        assert!(
+            error
+                .message
+                .starts_with("GitHub API rate limit exceeded while fetching release info"),
+            "{}",
+            error.message
+        );
+        assert_only_repo_id_paths(&api).await;
+    }
+
+    // 2) AuthRetryOutcome::RateLimited: both unauthenticated and token fallback hit rate limits.
+    {
+        let api = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(repo_path("releases/latest")))
+            .and(header_exists("authorization"))
+            .respond_with(
+                ResponseTemplate::new(429)
+                    .insert_header("content-type", "application/json")
+                    .insert_header("retry-after", "120")
+                    .set_body_json(serde_json::json!({
+                        "message": "API rate limit exceeded for authenticated user"
+                    })),
+            )
+            .expect(1)
+            .mount(&api)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(repo_path("releases/latest")))
+            .respond_with(
+                ResponseTemplate::new(403)
+                    .insert_header("content-type", "application/json")
+                    .insert_header("x-ratelimit-remaining", "0")
+                    .set_body_json(serde_json::json!({"message": "API rate limit exceeded"})),
+            )
+            .expect(1)
+            .mount(&api)
+            .await;
+        let logs = TempDir::new().unwrap();
+        let logger = Logger::new(logs.path().to_path_buf(), VERSION);
+        let github = GitHub::new(&api.uri(), VERSION, None, &logger)
+            .unwrap()
+            .with_token(Some("ghp_also_limited"));
+
+        let error = github.latest_release(Channel::Stable).await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::UpdateFailed);
+        assert!(
+            error.message.starts_with(
+                "GitHub API rate limit exceeded while fetching release info; resets in "
+            ),
+            "{}",
+            error.message
+        );
+        let hints = error.hints.join("\n");
+        assert!(hints.contains("also reached its API rate limit"), "{hints}");
+        assert_only_repo_id_paths(&api).await;
+    }
+
+    // 3) AuthRetryOutcome::Transport: unauthenticated request hits 403 rate limit,
+    //    then the authenticated retry encounters an abrupt socket drop.
+    {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            // Request 1: return 403 rate limit with Connection: close.
+            let (mut sock1, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = sock1.read(&mut buf).await;
+            let body = r#"{"message":"API rate limit exceeded"}"#;
+            let resp = format!(
+                "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nX-RateLimit-Remaining: 0\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            sock1.write_all(resp.as_bytes()).await.unwrap();
+            drop(sock1);
+
+            // Request 2 (authenticated fallback): accept and close immediately without a response.
+            let (mut sock2, _) = listener.accept().await.unwrap();
+            let _ = sock2.read(&mut buf).await;
+            drop(sock2);
+        });
+
+        let logs = TempDir::new().unwrap();
+        let logger = Logger::new(logs.path().to_path_buf(), VERSION);
+        let github = GitHub::new(&format!("http://{addr}"), VERSION, None, &logger)
+            .unwrap()
+            .with_token(Some("ghp_transport_retry"));
+
+        let error = github.latest_release(Channel::Stable).await.unwrap_err();
+        server_task.await.unwrap();
+        assert_eq!(error.code, ErrorCode::UpdateFailed);
+        assert!(
+            error
+                .message
+                .starts_with("GitHub API rate limit exceeded while fetching release info"),
+            "{}",
+            error.message
+        );
+        let hints = error.hints.join("\n");
+        assert!(
+            hints.contains("Tried GITHUB_TOKEN/GH_TOKEN as a fallback, but the retry failed:"),
+            "{hints}"
+        );
+    }
+
+    // 4) version_policy() falls back to GITHUB_TOKEN when unauthenticated hits 403 rate limit.
+    {
+        let policy = recorded("version-policy");
+        let api = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(repo_path("contents/version-policy.json")))
+            .and(header("authorization", "Bearer ghp_policy_token"))
+            .respond_with(serve_recorded(&policy))
+            .expect(1)
+            .mount(&api)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(repo_path("contents/version-policy.json")))
+            .respond_with(
+                ResponseTemplate::new(403)
+                    .insert_header("content-type", "application/json")
+                    .insert_header("x-ratelimit-remaining", "0")
+                    .set_body_json(serde_json::json!({"message": "API rate limit exceeded"})),
+            )
+            .expect(1)
+            .mount(&api)
+            .await;
+        let logs = TempDir::new().unwrap();
+        let logger = Logger::new(logs.path().to_path_buf(), VERSION);
+        let github = GitHub::new(&api.uri(), VERSION, None, &logger)
+            .unwrap()
+            .with_token(Some("ghp_policy_token"));
+
+        assert!(github.version_policy().await.is_some());
+        assert_only_repo_id_paths(&api).await;
+    }
+}

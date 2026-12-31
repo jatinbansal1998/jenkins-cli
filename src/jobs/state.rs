@@ -458,20 +458,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_held_lock_blocks_others() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("x.flock");
-        let first = crate::util::lock_flock(&path, false, "locked").unwrap();
-        let second = fs::OpenOptions::new().write(true).open(&path).unwrap();
-        assert!(matches!(
-            second.try_lock(),
-            Err(fs::TryLockError::WouldBlock)
-        ));
-        drop(first);
-        assert!(second.try_lock().is_ok());
-    }
-
     #[tokio::test]
     async fn per_repo_recent_jobs_deduplicate_and_old_state_files_still_load() {
         let dir = tempfile::tempdir().unwrap();

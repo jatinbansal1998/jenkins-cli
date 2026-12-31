@@ -16,7 +16,10 @@ describe("outbound connection audit", () => {
       ),
     ).toThrow("incomplete");
     expect(() => parseConnections("11 connect(3, {sa_fam")).toThrow(
-      "incomplete",
+      "Truncated socket trace",
+    );
+    expect(() => parseConnections("11 <... connect resumed>) = 0\n")).toThrow(
+      "Unmatched socket trace",
     );
   });
 
@@ -71,11 +74,14 @@ describe("outbound connection audit", () => {
       unexpectedConnections(connections, ["http://127.0.0.1:8080"]),
     ).toEqual([connections[1]!]);
     expect(
+      unexpectedConnections(connections, ["https://[2001:db8::1]"]),
+    ).toEqual([connections[0]!]);
+    expect(
       unexpectedConnections(connections, ["http://127.0.0.1:8081"]),
     ).toHaveLength(2);
     expect(() =>
-      parseConnections("connect(3, {sa_family=AF_INET, malformed}, 16)"),
-    ).toThrow("incomplete");
+      parseConnections("connect(3, {sa_family=AF_INET, malformed}, 16)\n"),
+    ).toThrow("Unrecognized internet connect trace");
   });
 
   test.skipIf(process.platform !== "linux" || !Bun.which("strace"))(
@@ -103,7 +109,11 @@ describe("outbound connection audit", () => {
           stdout: "ignore",
           stderr: "pipe",
         });
-        expect(await child.exited).toBe(0);
+        const [exitCode, stderr] = await Promise.all([
+          child.exited,
+          new Response(child.stderr).text(),
+        ]);
+        expect(exitCode, stderr).toBe(0);
         await expect(audit.finish()).rejects.toThrow(
           "Unexpected CLI connections",
         );
@@ -112,6 +122,62 @@ describe("outbound connection audit", () => {
         expect(reports[0]).toEndWith(".json");
         const report = await Bun.file(join(directory, reports[0]!)).json();
         expect(report.unexpected).toContainEqual({
+          address: "127.0.0.1",
+          port: server.port,
+          count: 1,
+        });
+      } finally {
+        await server.stop(true);
+        await rm(directory, { recursive: true, force: true });
+      }
+    },
+  );
+
+  test.skipIf(process.platform !== "linux" || !Bun.which("strace"))(
+    "accepts an approved destination and observes without failing when enforce is false",
+    async () => {
+      const directory = await mkdtemp(join(tmpdir(), "jenkins-network-audit-"));
+      const server = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch: () => new Response("ok"),
+      });
+      try {
+        const code = `await fetch(${JSON.stringify(server.url.toString())});`;
+        const runObserved = async (allowedUrls: string[], enforce: boolean) => {
+          const audit = await auditCommand(
+            [process.execPath, "-e", code],
+            allowedUrls,
+            directory,
+            enforce,
+          );
+          const child = Bun.spawn({
+            cmd: audit.command,
+            stdout: "ignore",
+            stderr: "pipe",
+          });
+          const [exitCode, stderr] = await Promise.all([
+            child.exited,
+            new Response(child.stderr).text(),
+          ]);
+          expect(exitCode, stderr).toBe(0);
+          await audit.finish();
+          const tracePath = audit.command[audit.command.indexOf("-o") + 1]!;
+          return Bun.file(tracePath.replace(/\.trace$/, ".json")).json();
+        };
+
+        const approved = await runObserved([server.url.toString()], true);
+        expect(approved.complete).toBe(true);
+        expect(approved.unexpected).toEqual([]);
+        expect(approved.connections).toContainEqual({
+          address: "127.0.0.1",
+          port: server.port,
+          count: 1,
+        });
+
+        const observed = await runObserved([], false);
+        expect(observed.complete).toBe(true);
+        expect(observed.unexpected).toContainEqual({
           address: "127.0.0.1",
           port: server.port,
           count: 1,

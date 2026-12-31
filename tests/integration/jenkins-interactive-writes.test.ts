@@ -262,38 +262,47 @@ describe.skipIf(!jenkinsUrl || process.platform === "win32")(
 
     test("Rerun same inputs keeps a password parameter out of the tip", async () => {
       await withCliHome(async (home) => {
+        const job = "cli-smoke";
+        const before = await lastBuildNumber(job);
         const secret = "pty-secret-value";
-        const session = await observeInteractiveCli(
-          home,
-          ["build", "--job-url", `${jenkinsUrl}/job/cli-smoke/`, "--no-banner"],
-          [
-            { text: "Build parameters", input: "\r" },
-            {
-              text: "MESSAGE — Message written by the test build",
-              input: "\r",
-            },
-            { text: "NOTES — Multiline notes", input: "\r" },
-            { text: "ENABLED — Boolean normalization fixture", input: "\r" },
-            { text: "MODE — Choice validation fixture", input: "\r" },
-            { text: "SECRET — Sensitive fixture", input: `${secret}\r` },
-            { text: "Start build with these parameters?", input: "\r" },
-            { text: "Watch build status until completion?", input: "n" },
-            // Rerun same inputs is the second action.
-            {
-              text: `Next action for ${jenkinsUrl}/job/cli-smoke`,
-              input: `${down}\r`,
-            },
-            // macOS Expect reads the raw stream, where moving the cursor
-            // redraws the menu title; sync on the rerun's own tip first.
-            { text: "OK: TIP: Non-interactive equivalent:", input: "" },
-            { text: `Next action for ${jenkinsUrl}/job/cli-smoke`, input: "" },
-          ],
-        );
-        // The first tip and the rerun's both redact it.
-        expect(
-          session.output.split("--param 'SECRET=<redacted>'"),
-        ).toHaveLength(3);
-        expect(session.output).not.toContain(secret);
+        try {
+          const session = await observeInteractiveCli(
+            home,
+            ["build", "--job-url", `${jenkinsUrl}/job/${job}/`, "--no-banner"],
+            [
+              { text: "Build parameters", input: "\r" },
+              {
+                text: "MESSAGE — Message written by the test build",
+                input: "\r",
+              },
+              { text: "NOTES — Multiline notes", input: "\r" },
+              { text: "ENABLED — Boolean normalization fixture", input: "\r" },
+              { text: "MODE — Choice validation fixture", input: "\r" },
+              { text: "SECRET — Sensitive fixture", input: `${secret}\r` },
+              { text: "Start build with these parameters?", input: "\r" },
+              { text: "Watch build status until completion?", input: "n" },
+              // Rerun same inputs is the second action.
+              {
+                text: `Next action for ${jenkinsUrl}/job/${job}`,
+                input: `${down}\r`,
+              },
+              // macOS Expect reads the raw stream, where moving the cursor
+              // redraws the menu title; sync on the rerun's own tip first.
+              { text: "OK: TIP: Non-interactive equivalent:", input: "" },
+              {
+                text: `Next action for ${jenkinsUrl}/job/${job}`,
+                input: "",
+              },
+            ],
+          );
+          // The first tip and the rerun's both redact it.
+          expect(
+            session.output.split("--param 'SECRET=<redacted>'"),
+          ).toHaveLength(3);
+          expect(session.output).not.toContain(secret);
+        } finally {
+          await stopBuildsAfter(job, before);
+        }
       });
     }, 120_000);
 
