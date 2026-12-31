@@ -344,6 +344,9 @@ impl<'a> GitHub<'a> {
             Ok(retry) if retry.status().is_success() => Ok(retry),
             Ok(retry) => {
                 let retry_err = ErrorResponse::from_response(retry, &self.api_base, true).await;
+                if !retry_err.same_origin_as_api {
+                    return Err(Box::new(SendFailure::Http(retry_err)));
+                }
                 let outcome = if retry_err.is_rate_limit() {
                     AuthRetryOutcome::RateLimited(retry_err)
                 } else {
@@ -408,7 +411,7 @@ fn failure_to_cli_error(
                 .map(|h| (*h).to_string())
                 .collect::<Vec<_>>(),
         ),
-        SendFailure::Http(resp) if resp.is_rate_limit() => {
+        SendFailure::Http(resp) if resp.same_origin_as_api && resp.is_rate_limit() => {
             let suffix = rate_limit_reset_suffix(&resp, now);
             let error = update_failed(
                 format!("GitHub API rate limit exceeded while {action}{suffix}."),
