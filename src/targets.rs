@@ -269,8 +269,8 @@ async fn resolve_job_targets_inner(
 
 fn missing_job_error() -> CliError {
     CliError::usage(
-        "Missing required --job.",
-        vec!["Pass `--job <name>` or a Jenkins job URL.".to_string()],
+        "Missing required job.",
+        vec!["Pass a job name or a Jenkins job URL.".to_string()],
     )
 }
 
@@ -717,7 +717,7 @@ fn validate_selector_combinations(
         ),
         (
             has_build && has_job == has_job_url && !allow_inferred_job,
-            "--build requires a job selector: pass a job name, --job, or a Jenkins job URL.",
+            "--build requires a job selector: pass a job name or a Jenkins job URL.",
         ),
         (
             has_queue_url && !args.allow_queue,
@@ -981,7 +981,7 @@ mod tests {
             validate_selector_combinations(&bare_build, false)
                 .unwrap_err()
                 .message,
-            "--build requires a job selector: pass a job name, --job, or a Jenkins job URL."
+            "--build requires a job selector: pass a job name or a Jenkins job URL."
         );
         assert!(validate_selector_combinations(&bare_build, true).is_ok());
     }

@@ -151,7 +151,7 @@ impl JenkinsClient {
             CliError::new(
                 ErrorCode::JenkinsInvalidResponse,
                 "Unexpected Jenkins response when listing jobs.",
-                "Try `jenkins-cli --refresh` again.",
+                "Try `jenkins-cli list --refresh` again.",
             )
         })?;
         let mut jobs = Vec::new();
@@ -176,7 +176,7 @@ impl JenkinsClient {
             return Err(CliError::new(
                 ErrorCode::JenkinsInvalidResponse,
                 "Unexpected Jenkins response: no valid jobs found.",
-                "Try `jenkins-cli --refresh` again.",
+                "Try `jenkins-cli list --refresh` again.",
             ));
         }
         Ok(jobs)

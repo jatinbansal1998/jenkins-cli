@@ -426,7 +426,7 @@
         <div class="answers">
           <figure>
             <figcaption>
-              <code>jenkins-cli history --job shop/checkout-api --json</code>
+              <code>jenkins-cli history shop/checkout-api --json</code>
               <span>exit 0</span>
             </figcaption>
             <pre tabindex="0"><code>{
@@ -445,7 +445,7 @@
           </figure>
           <figure>
             <figcaption>
-              <code>jenkins-cli status --job deploy --json</code>
+              <code>jenkins-cli status deploy --json</code>
               <span>exit 2</span>
             </figcaption>
             <pre tabindex="0"><code>{
@@ -455,7 +455,7 @@
     <i>"message"</i>: "Job name is ambiguous for \"deploy\".",
     <i>"hints"</i>: [
       "Options: team/deploy-api, team/deploy-web",
-      <b class="g">"Pass `--job &lt;exact name&gt;` or a Jenkins job URL."</b>
+      <b class="g">"Pass an exact job name or a Jenkins job URL."</b>
     ], …
   }
 }</code></pre>
@@ -750,7 +750,7 @@
             ><span>Check a Jenkinsfile before you push</span>
           </li>
           <li>
-            <code>jenkins-cli replay --job api --script Jenkinsfile</code
+            <code>jenkins-cli replay api --script Jenkinsfile</code
             ><span>Rerun a build with an edited Jenkinsfile</span>
           </li>
           <li>
@@ -843,12 +843,11 @@
               failed, then run <code>logs --failed</code> to read only that
               stage's log. For example:
               <code class="long"
-                >jenkins-cli history --job shop/checkout-api --limit 8
-                --json</code
+                >jenkins-cli history shop/checkout-api --limit 8 --json</code
               >
               followed by
               <code class="long"
-                >jenkins-cli logs --job shop/checkout-api --build 4 --failed
+                >jenkins-cli logs shop/checkout-api --build 4 --failed
                 --plain</code
               >.
             </dd>

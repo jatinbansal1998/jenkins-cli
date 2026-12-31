@@ -575,18 +575,18 @@ Options:
       k  f
       e  f
       n  J
-      ,  e
-      -  n
-      -  k
-      a  i
-      p  n
-      i  s
-      -  A
-      t  P
-      o  I
-      k  t
-      e  o
-      n  k
+        e
+        n
+        k
+        i
+        n
+        s
+        A
+        P
+        I
+        t
+        o
+        k
         e
         n
         o
@@ -1041,28 +1041,6 @@ Options:
         p
   [boole
      an]
-        J
-      -  o
-      -  b
-      j  n
-      o  a
-      b  m
-        e
-        o
-        r
-        d
-        e
-        s
-        c
-        r
-        i
-        p
-        t
-        i
-        o
-        n
-  [strin
-      g]
         T
       -  a
       -  r
@@ -1148,13 +1126,6 @@ Options:
         m
         e
         ]
-        o
-        r
-        -
-        -
-        j
-        o
-        b
         )
   [strin
       g]

@@ -192,6 +192,62 @@ fn catalog_covers_every_visible_command() {
     );
 }
 
+#[test]
+fn help_hides_deprecated_duplicates() {
+    let ctx = context();
+    let catalog = help_catalog(&ctx);
+    let root = catalog
+        .commands
+        .iter()
+        .find(|c| c.path.is_empty())
+        .expect("root help entry");
+    let help_cmd = catalog
+        .commands
+        .iter()
+        .find(|c| c.path == ["help"])
+        .expect("help subcommand entry");
+
+    assert_ne!(
+        root.help, help_cmd.help,
+        "`help --help` must render its own options rather than duplicating root help"
+    );
+    assert!(
+        help_cmd.help.contains("--full"),
+        "`help --help` must document --full"
+    );
+    assert!(
+        !root.help.contains("List Jenkins jobs (default)"),
+        "root help must not duplicate `list` with a synthetic default row"
+    );
+    let root_header = root
+        .help
+        .split_once("\nExamples:")
+        .map_or(root.help.as_str(), |(head, _)| head);
+    assert!(
+        !root_header.contains("--refresh") && !root_header.contains("--search"),
+        "root help options must not repeat `list`-only flags"
+    );
+    assert!(
+        !root.help.contains("Command-specific options:"),
+        "root help must not hand-copy subcommand option tables"
+    );
+
+    for entry in &catalog.commands {
+        assert!(
+            !entry.help.contains("--api-token"),
+            "{} must not advertise deprecated --api-token alias",
+            entry.invocation
+        );
+        if entry.path != ["queue"] {
+            assert!(
+                !entry.help.contains("--job"),
+                "{} must not advertise deprecated --job selector",
+                entry.invocation
+            );
+        }
+    }
+}
+
 /// Help layout must not divide by zero when columns collapse on narrow terminals.
 #[test]
 fn help_on_a_narrow_terminal_matches_golden() {

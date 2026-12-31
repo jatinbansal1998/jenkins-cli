@@ -40,8 +40,7 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &AnnotateArgs) -> Res
         return Err(CliError::usage(
             "Specify at least one change: --name, --description, --keep, or --no-keep.",
             vec![
-                "Example: jenkins-cli annotate --job api --build 42 --keep --name \"v2.1.0\""
-                    .to_string(),
+                "Example: jenkins-cli annotate api --build 42 --keep --name \"v2.1.0\"".to_string(),
             ],
         ));
     }

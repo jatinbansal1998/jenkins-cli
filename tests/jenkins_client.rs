@@ -596,12 +596,12 @@ async fn explicit_job_wins_over_git_inference_and_config_never_infers() {
         .unwrap();
     assert_eq!(inferred.job_label, "demo-mb/main");
 
-    // Commands opted out (config, create) still fail with Missing required --job.
+    // Commands opted out (config, create) still fail with Missing required job.
     let opted_out = jenkins_cli::targets::resolve_job_target_explicit(&session, None, None, true)
         .await
         .unwrap_err();
     assert_eq!(opted_out.code, ErrorCode::InvalidUsage);
-    assert_eq!(opted_out.message, "Missing required --job.");
+    assert_eq!(opted_out.message, "Missing required job.");
 }
 
 #[tokio::test]

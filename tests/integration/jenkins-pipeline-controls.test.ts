@@ -214,7 +214,7 @@ describe.skipIf(!integrationEnabled)(
             workerErr.error.details.candidates.map((c) => c.name),
           ).not.toContain("decoy-app-multibranch/main");
 
-          // Detached HEAD fails with "Missing required --job." naming the repo.
+          // Detached HEAD fails with "Missing required job." naming the repo.
           await git("-C", checkout, "checkout", "--detach", "HEAD");
           const detached = await runCliExpectFailure(
             home,
@@ -227,7 +227,7 @@ describe.skipIf(!integrationEnabled)(
             error: { code: string; message: string; hints: string[] };
           };
           expect(detachedErr.error.code).toBe("INVALID_USAGE");
-          expect(detachedErr.error.message).toBe("Missing required --job.");
+          expect(detachedErr.error.message).toBe("Missing required job.");
           expect(detachedErr.error.hints.join("\n")).toContain("demo-app");
         });
       } finally {

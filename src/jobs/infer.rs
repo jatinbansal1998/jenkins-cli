@@ -334,8 +334,8 @@ pub fn auto_select_non_interactive(
 
 fn missing_job(detail: Option<String>) -> CliError {
     let mut hints: Vec<String> = detail.into_iter().collect();
-    hints.push("Pass `--job <name>` or a Jenkins job URL.".to_string());
-    CliError::usage("Missing required --job.", hints)
+    hints.push("Pass a job name or a Jenkins job URL.".to_string());
+    CliError::usage("Missing required job.", hints)
 }
 
 fn ambiguous_inferred_error(ranked: &RankedInference, branch: &str) -> CliError {
@@ -366,7 +366,7 @@ fn ambiguous_inferred_error(ranked: &RankedInference, branch: &str) -> CliError 
         message,
         [
             format!("Options: {}", described.join(", ")),
-            "Pass `--job <exact name>` or a Jenkins job URL.".to_string(),
+            "Pass an exact job name or a Jenkins job URL.".to_string(),
         ],
     )
     .with_details(ErrorDetails::Candidates { candidates })
@@ -594,10 +594,10 @@ mod tests {
         let detached = git_ctx(None, &[("origin", "github.com/acme/demo-app")], "");
         let AutoSelect::Missing(err) = auto_select_non_interactive(&detached, &jobs, &[], true)
         else {
-            panic!("detached HEAD must fail with Missing required --job");
+            panic!("detached HEAD must fail with Missing required job");
         };
         assert_eq!(err.code, ErrorCode::InvalidUsage);
-        assert_eq!(err.message, "Missing required --job.");
+        assert_eq!(err.message, "Missing required job.");
         assert!(err.hints[0].contains("acme/demo-app"), "{:?}", err.hints);
     }
 
@@ -621,7 +621,7 @@ mod tests {
         let AutoSelect::Missing(err) = auto_select_non_interactive(&git, &jobs, &[], true) else {
             panic!("after refresh, a missing branch should fail cleanly");
         };
-        assert_eq!(err.message, "Missing required --job.");
+        assert_eq!(err.message, "Missing required job.");
         assert!(err.hints[0].contains("acme/demo-app"));
     }
 
@@ -648,7 +648,7 @@ mod tests {
             panic!("wrong-branch multibranch leaf must return Missing");
         };
         assert_eq!(err.code, ErrorCode::InvalidUsage);
-        assert_eq!(err.message, "Missing required --job.");
+        assert_eq!(err.message, "Missing required job.");
         assert!(err.hints[0].contains("payments/main"), "{:?}", err.hints);
         assert!(err.hints[0].contains("topic"), "{:?}", err.hints);
     }

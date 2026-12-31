@@ -104,12 +104,12 @@ gh release verify-asset v3.1.0 jenkins-cli-linux-x64 \
 ```bash
 jenkins-cli auth login --profile work
 jenkins-cli auth status
-jenkins-cli
+jenkins-cli list
 ```
 
 Login prompts for the Jenkins URL, username, and API token. The first profile
-becomes the default. Running `jenkins-cli` opens the job picker, where you can
-search jobs, start builds, inspect results, and view logs.
+becomes the default. Running `jenkins-cli list` opens the job picker, where you
+can search jobs, start builds, inspect results, and view logs.
 
 For a direct build:
 
@@ -121,15 +121,15 @@ jenkins-cli build api --branch main --watch
 
 ```bash
 jenkins-cli list --refresh
-jenkins-cli job params --job api
+jenkins-cli job params api
 jenkins-cli build api --param DEPLOY_ENV=staging --watch
-jenkins-cli status --job api
-jenkins-cli status --job api --changes --build 42
-jenkins-cli history --job api
-jenkins-cli logs --job api --build 42
-jenkins-cli logs --job api --build lastSuccessful
-jenkins-cli tests --job api --build 42
-jenkins-cli artifacts --job api --build 42 --download --dest ./artifacts
+jenkins-cli status api
+jenkins-cli status api --changes --build 42
+jenkins-cli history api
+jenkins-cli logs api --build 42
+jenkins-cli logs api --build lastSuccessful
+jenkins-cli tests api --build 42
+jenkins-cli artifacts api --build 42 --download --dest ./artifacts
 jenkins-cli wait https://jenkins.example.com/job/api/42/
 jenkins-cli logs https://jenkins.example.com/job/api/42/ --failed
 ```
@@ -152,9 +152,9 @@ committing it, like the Replay button in Jenkins. The new build reuses the
 source build's parameters:
 
 ```bash
-jenkins-cli replay --job api --build 25 --print-script > Jenkinsfile
+jenkins-cli replay api --build 25 --print-script > Jenkinsfile
 # edit Jenkinsfile
-jenkins-cli replay --job api --build 25 --script Jenkinsfile --follow
+jenkins-cli replay api --build 25 --script Jenkinsfile --follow
 ```
 
 `lint` asks Jenkins to validate a Declarative Jenkinsfile before you push it.
@@ -200,7 +200,7 @@ jenkins-cli auth login --profile prod
 jenkins-cli auth list
 jenkins-cli auth use work
 jenkins-cli auth current
-jenkins-cli status --job api --profile prod
+jenkins-cli status api --profile prod
 ```
 
 `auth current` shows which credentials would be used without contacting Jenkins.
@@ -283,11 +283,11 @@ commands and options:
 
 ```bash
 jenkins-cli help --json
-jenkins-cli status --job api --json
-jenkins-cli history --job api --limit 20 --json
+jenkins-cli status api --json
+jenkins-cli history api --limit 20 --json
 jenkins-cli list --search api --limit 10 --json
 jenkins-cli build api --branch main --watch --json
-jenkins-cli logs --job api --build 42 --jsonl
+jenkins-cli logs api --build 42 --jsonl
 ```
 
 `--json` disables prompts and writes one JSON document to stdout, with `ok`,
@@ -311,7 +311,7 @@ context. `JENKINS_HTTP_ERROR` carries the response status as `httpStatus`.
     "message": "Job name is ambiguous for \"deploy\".",
     "hints": [
       "Options: team/deploy-api, team/deploy-web",
-      "Pass `--job <exact name>` or a Jenkins job URL."
+      "Pass an exact job name or a Jenkins job URL."
     ],
     "details": {
       "candidates": [
@@ -347,7 +347,7 @@ and the requests; `--exclude-author`, `--repo` and the other commit filters
 work on `history` and `status --changes` alike:
 
 ```bash
-jenkins-cli history --job api --json --repo api-service --exclude-author release-bot
+jenkins-cli history api --json --repo api-service --exclude-author release-bot
 ```
 
 With an author or message filter the CLI asks Jenkins for up to 200 commits

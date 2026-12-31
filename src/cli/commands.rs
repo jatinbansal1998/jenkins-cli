@@ -137,7 +137,7 @@ pub struct LoginArgs {
     #[arg(long)]
     pub user: Option<String>,
     /// Jenkins API token
-    #[arg(long, visible_alias = "api-token")]
+    #[arg(long, alias = "api-token")]
     pub token: Option<Secret>,
     /// Read the Jenkins API token from standard input (keeps it out of process arguments)
     #[arg(long, action = ArgAction::Set, default_value_t = false)]

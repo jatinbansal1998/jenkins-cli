@@ -44,7 +44,7 @@ pub struct GlobalArgs {
     #[arg(long, global = true)]
     pub user: Option<String>,
     /// One-off Jenkins API token override for this command
-    #[arg(long, global = true, visible_alias = "api-token")]
+    #[arg(long, global = true, alias = "api-token")]
     pub token: Option<Secret>,
     /// Folder traversal depth for job discovery (default: 3, from config)
     #[arg(long, global = true, value_parser = yargs_number)]
@@ -88,7 +88,7 @@ pub struct JobArgs {
     #[arg(value_name = "job-name")]
     pub job_name: Option<String>,
     /// Job name or description
-    #[arg(long)]
+    #[arg(long, hide = true)]
     pub job: Option<String>,
     /// Full Jenkins job URL
     #[arg(long, hide = true)]
@@ -97,7 +97,7 @@ pub struct JobArgs {
 
 #[derive(Args, Debug, Clone, PartialEq, Eq)]
 pub struct BuildArg {
-    /// Target a build number or lastSuccessful, lastStable, lastFailed, lastCompleted (with [job-name] or --job)
+    /// Target a build number or lastSuccessful, lastStable, lastFailed, lastCompleted (with [job-name])
     #[arg(long)]
     pub build: Option<String>,
 }
