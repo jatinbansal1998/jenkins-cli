@@ -481,32 +481,23 @@ pub fn transform_log_body<'a>(
     } else {
         Cow::Borrowed(body)
     };
-    if plain {
-        if out.as_bytes().contains(&0x1b)
-            && let Cow::Owned(s) = ANSI.replace_all(&out, "")
-        {
-            out = Cow::Owned(s);
-        }
+    if plain
+        && out.as_bytes().contains(&0x1b)
+        && let Cow::Owned(s) = ANSI.replace_all(&out, "")
+    {
+        out = Cow::Owned(s);
+    }
+    if plain || no_timestamps {
         let prefix_len = log_timestamp_prefix_len(&out);
-        if out
-            .get(prefix_len..)
-            .and_then(|rest| rest.strip_prefix("[Pipeline]"))
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+        if plain
+            && out
+                .get(prefix_len..)
+                .and_then(|rest| rest.strip_prefix("[Pipeline]"))
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
         {
             return None;
         }
         if no_timestamps && prefix_len > 0 {
-            out = match out {
-                Cow::Borrowed(s) => Cow::Borrowed(s.get(prefix_len..).unwrap_or(s)),
-                Cow::Owned(mut s) => {
-                    s.drain(..prefix_len);
-                    Cow::Owned(s)
-                }
-            };
-        }
-    } else if no_timestamps {
-        let prefix_len = log_timestamp_prefix_len(&out);
-        if prefix_len > 0 {
             out = match out {
                 Cow::Borrowed(s) => Cow::Borrowed(s.get(prefix_len..).unwrap_or(s)),
                 Cow::Owned(mut s) => {

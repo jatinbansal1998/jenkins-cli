@@ -133,7 +133,7 @@ impl Logger {
         let path = self
             .dir
             .join(format!("{kind}-{}.log", now.format("%Y-%m-%d")));
-        open_private_append(&path)?.write_all(self.redact(payload).as_bytes())?;
+        open_private_file(&path, true, "log")?.write_all(self.redact(payload).as_bytes())?;
         self.wrote.store(true, Ordering::Relaxed);
         Ok(())
     }
@@ -159,7 +159,8 @@ impl Logger {
         }
         self.prune_old_logs(now);
         if self.dir.is_dir() {
-            let _ = write_private_stamp(&stamp_path, &today);
+            let _ = open_private_file(&stamp_path, false, "stamp")
+                .and_then(|mut file| file.write_all(today.as_bytes()));
         }
     }
 
@@ -194,46 +195,37 @@ pub fn iso(now: DateTime<Utc>) -> String {
 
 /// 0600, refusing symlinks and FIFOs.
 #[cfg(unix)]
-fn open_private_append(path: &Path) -> std::io::Result<fs::File> {
+fn open_private_file(path: &Path, append: bool, label: &str) -> std::io::Result<fs::File> {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-    let file = OpenOptions::new()
-        .append(true)
+    let mut opts = OpenOptions::new();
+    if append {
+        opts.append(true);
+    } else {
+        opts.write(true).truncate(true);
+    }
+    let file = opts
         .create(true)
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)?;
     if !file.metadata()?.is_file() {
-        return Err(std::io::Error::other("log path is not a regular file"));
+        return Err(std::io::Error::other(format!(
+            "{label} path is not a regular file"
+        )));
     }
     file.set_permissions(fs::Permissions::from_mode(0o600))?;
     Ok(file)
 }
 
 #[cfg(not(unix))]
-fn open_private_append(path: &Path) -> std::io::Result<fs::File> {
-    OpenOptions::new().append(true).create(true).open(path)
-}
-
-#[cfg(unix)]
-fn write_private_stamp(path: &Path, contents: &str) -> std::io::Result<()> {
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(std::io::Error::other("stamp path is not a regular file"));
+fn open_private_file(path: &Path, append: bool, _label: &str) -> std::io::Result<fs::File> {
+    let mut opts = OpenOptions::new();
+    if append {
+        opts.append(true);
+    } else {
+        opts.write(true).truncate(true);
     }
-    file.set_permissions(fs::Permissions::from_mode(0o600))?;
-    file.write_all(contents.as_bytes())
-}
-
-#[cfg(not(unix))]
-fn write_private_stamp(path: &Path, contents: &str) -> std::io::Result<()> {
-    fs::write(path, contents)
+    opts.create(true).open(path)
 }
 
 #[cfg(test)]

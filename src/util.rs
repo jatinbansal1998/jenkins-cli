@@ -208,6 +208,27 @@ impl Drop for FileLock {
     }
 }
 
+fn try_acquire_or_delay(
+    file: &File,
+    deadline: Instant,
+    attempt: &mut u32,
+    busy_msg: &'static str,
+) -> io::Result<Option<Duration>> {
+    match file.try_lock() {
+        Ok(()) => Ok(None),
+        Err(TryLockError::WouldBlock) => {
+            let remaining = deadline
+                .checked_duration_since(Instant::now())
+                .filter(|r| !r.is_zero())
+                .ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, busy_msg))?;
+            let delay = lock_retry_delay(*attempt, remaining);
+            *attempt = attempt.saturating_add(1);
+            Ok(Some(delay))
+        }
+        Err(TryLockError::Error(e)) => Err(e),
+    }
+}
+
 pub(crate) fn lock_flock(
     path: &Path,
     private: bool,
@@ -216,22 +237,10 @@ pub(crate) fn lock_flock(
     let file = open_lock_file(path, private)?;
     let deadline = Instant::now() + LOCK_TIMEOUT;
     let mut attempt = 0u32;
-    loop {
-        match file.try_lock() {
-            Ok(()) => return Ok(FileLock(file)),
-            Err(TryLockError::WouldBlock) => {
-                let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-                    return Err(map_lock_err(TryLockError::WouldBlock, busy_msg));
-                };
-                if remaining.is_zero() {
-                    return Err(map_lock_err(TryLockError::WouldBlock, busy_msg));
-                }
-                std::thread::sleep(lock_retry_delay(attempt, remaining));
-                attempt = attempt.saturating_add(1);
-            }
-            Err(TryLockError::Error(e)) => return Err(e),
-        }
+    while let Some(delay) = try_acquire_or_delay(&file, deadline, &mut attempt, busy_msg)? {
+        std::thread::sleep(delay);
     }
+    Ok(FileLock(file))
 }
 
 pub(crate) async fn lock_flock_async(
@@ -242,22 +251,10 @@ pub(crate) async fn lock_flock_async(
     let file = open_lock_file(path, private)?;
     let deadline = Instant::now() + LOCK_TIMEOUT;
     let mut attempt = 0u32;
-    loop {
-        match file.try_lock() {
-            Ok(()) => return Ok(FileLock(file)),
-            Err(TryLockError::WouldBlock) => {
-                let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-                    return Err(map_lock_err(TryLockError::WouldBlock, busy_msg));
-                };
-                if remaining.is_zero() {
-                    return Err(map_lock_err(TryLockError::WouldBlock, busy_msg));
-                }
-                tokio::time::sleep(lock_retry_delay(attempt, remaining)).await;
-                attempt = attempt.saturating_add(1);
-            }
-            Err(TryLockError::Error(e)) => return Err(e),
-        }
+    while let Some(delay) = try_acquire_or_delay(&file, deadline, &mut attempt, busy_msg)? {
+        tokio::time::sleep(delay).await;
     }
+    Ok(FileLock(file))
 }
 
 /// Atomically creates a marker file (`create_new`) so only one concurrent
@@ -299,13 +296,6 @@ pub(crate) fn acquire_refresh_marker(lock_path: &Path, ttl_ms: i64) -> bool {
         }
     }
     false
-}
-
-fn map_lock_err(err: TryLockError, busy_msg: &'static str) -> io::Error {
-    match err {
-        TryLockError::WouldBlock => io::Error::new(io::ErrorKind::WouldBlock, busy_msg),
-        TryLockError::Error(e) => e,
-    }
 }
 
 #[cfg(test)]
