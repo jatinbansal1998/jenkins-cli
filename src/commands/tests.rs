@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde::Serialize;
 
-use super::{open_session_for_target, resolve_command_target};
+use super::{open_session_for_target, parse_opt_positive_int, resolve_command_target};
 use crate::cli::args::GlobalArgs;
 use crate::cli::commands::TestsArgs;
 use crate::context::Context;
@@ -102,7 +102,11 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &TestsArgs) -> Result
         TargetPolicy::BuildOrJob,
     )?;
     let session = open_session_for_target(ctx, global, "tests", &target_args)?;
-    let slowest_limit = parse_slowest(args.slowest)?;
+    let slowest_limit = parse_opt_positive_int(
+        args.slowest,
+        "--slowest",
+        "Provide a positive integer, for example --slowest 10.",
+    )?;
     let selector = target_args.into_selector(args.build.build.as_deref())?;
     let detail = TestReportDetail {
         include_failures: args.failed,
@@ -197,19 +201,6 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &TestsArgs) -> Result
         ));
     }
     Ok(())
-}
-
-fn parse_slowest(value: Option<f64>) -> Result<Option<usize>, CliError> {
-    let Some(value) = value else {
-        return Ok(None);
-    };
-    if value.fract() != 0.0 || value <= 0.0 || value > 9_007_199_254_740_991.0 {
-        return Err(CliError::usage(
-            "Invalid --slowest value.",
-            vec!["Provide a positive integer, for example --slowest 10.".to_string()],
-        ));
-    }
-    Ok(Some(value as usize))
 }
 
 fn select_slowest(cases: Option<&[TestCaseSummary]>, limit: usize) -> Vec<TestCaseSummary> {

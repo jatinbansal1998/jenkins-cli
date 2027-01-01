@@ -388,13 +388,11 @@ pub fn filter_timestamped_log(text: &str, cutoff_ms: i64) -> Result<FilteredLog,
 }
 
 pub fn parse_tail(value: f64) -> Result<usize, CliError> {
-    if value.fract() != 0.0 || value <= 0.0 || value > 9_007_199_254_740_991.0 {
-        return Err(CliError::usage(
-            "Invalid --tail value.",
-            "Provide a positive integer number of lines, for example --tail 100.",
-        ));
-    }
-    Ok(value as usize)
+    crate::commands::parse_positive_int(
+        value,
+        "--tail",
+        "Provide a positive integer number of lines, for example --tail 100.",
+    )
 }
 
 pub fn tail_log_lines(text: &str, count: usize) -> FilteredLog {

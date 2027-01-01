@@ -9,7 +9,7 @@ use std::collections::VecDeque;
 use chrono::Utc;
 use indexmap::IndexMap;
 
-use super::{build_selector, resolve_command_target};
+use super::{build_selector, parse_opt_positive_int, resolve_command_target};
 use crate::cli::args::GlobalArgs;
 use crate::cli::commands::LogsArgs;
 use crate::context::Context;
@@ -332,7 +332,11 @@ fn validate_options(ctx: &Context, args: &LogsArgs, jsonl: bool) -> Result<Effec
         Some(c) => c as usize,
     };
     let max_bytes = args.max_bytes.as_deref().map(parse_max_bytes).transpose()?;
-    let max_lines = args.max_lines.map(parse_max_lines).transpose()?;
+    let max_lines = parse_opt_positive_int(
+        args.max_lines,
+        "--max-lines",
+        "Provide a positive integer, for example --max-lines 200.",
+    )?;
     Ok(Effective {
         follow: args.follow.unwrap_or(ctx.stdout_is_tty),
         tail,
@@ -383,16 +387,6 @@ fn parse_max_bytes(raw: &str) -> Result<u64, CliError> {
         return Err(invalid());
     }
     Ok(total)
-}
-
-fn parse_max_lines(value: f64) -> Result<usize, CliError> {
-    if value.fract() != 0.0 || value <= 0.0 || value > 9_007_199_254_740_991.0 {
-        return Err(CliError::usage(
-            "Invalid --max-lines value.",
-            "Provide a positive integer, for example --max-lines 200.",
-        ));
-    }
-    Ok(value as usize)
 }
 
 async fn choose_log_view(
