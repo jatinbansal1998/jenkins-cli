@@ -6,89 +6,20 @@
 //!
 //! Lost responses are proven by `jenkins-network.test.ts`.
 
+mod common;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use common::{anon_cli, client, client_with, client_with_retries, recorded, session};
 use jenkins_cli::error::ErrorCode;
-use jenkins_cli::jenkins::client::{InputOperation, JenkinsClient};
-use jenkins_cli::jenkins::http::{Http, HttpOptions, PostSubmission, RejectionKind};
+use jenkins_cli::jenkins::client::InputOperation;
+use jenkins_cli::jenkins::http::{PostSubmission, RejectionKind};
 use jenkins_cli::jenkins::models::ReplayScripts;
-use jenkins_cli::logger::Logger;
-use jenkins_cli::session::{OutputMode, Session};
 use tokio::io::AsyncReadExt;
 use tokio::net::TcpListener;
 use wiremock::matchers::{body_string_contains, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
-
-/// The logger stays silent: debug is off and the client never logs errors
-/// itself, so its directory is never created.
-fn client_with_retries(
-    base_url: &str,
-    user: &str,
-    timeout_ms: u64,
-    transport_retries: u64,
-    use_crumb: bool,
-) -> JenkinsClient {
-    let http = Http::new(HttpOptions {
-        base_url: base_url.to_string(),
-        user: user.to_string(),
-        token: Box::new(|| Ok("secret-token".to_string())),
-        anonymous: false,
-        timeout_ms: Some(timeout_ms),
-        transport_retries: Some(transport_retries),
-        use_crumb,
-        extra_ca_files: vec![],
-        logger: Arc::new(Logger::new(
-            std::env::temp_dir().join("jenkins-cli-client-tests"),
-            "test",
-        )),
-    })
-    .unwrap();
-    JenkinsClient::new(http, user, None)
-}
-
-fn client_with(base_url: &str, user: &str, timeout_ms: u64, use_crumb: bool) -> JenkinsClient {
-    client_with_retries(base_url, user, timeout_ms, 0, use_crumb)
-}
-
-fn client(base_url: &str, user: &str) -> JenkinsClient {
-    client_with(base_url, user, 2_000, false)
-}
-
-/// A session on `server` for user `ci`, caching under `cache`.
-fn session(server: &MockServer, cache: &tempfile::TempDir) -> Session {
-    Session {
-        env: jenkins_cli::config::resolve::EnvConfig {
-            jenkins_url: server.uri(),
-            jenkins_user: "ci".to_string(),
-            jenkins_api_token: "secret-token".to_string().into(),
-            anonymous: false,
-            profile_name: None,
-            branch_param_default: "BRANCH".to_string(),
-            use_crumb: false,
-            folder_depth: 0,
-            timeout_ms: None,
-            transport_retries: None,
-            token_storage: None,
-            protected_profile_name: None,
-            confirm_protected: false,
-        },
-        client: client(&server.uri(), "ci"),
-        cache_dir: cache.path().to_path_buf(),
-        mode: OutputMode::Plain,
-        git: std::sync::OnceLock::new(),
-    }
-}
-
-/// A response recorded from the disposable controller by
-/// `tests/integration/jenkins-recordings.test.ts`.
-fn recorded(name: &str) -> serde_json::Value {
-    let file = format!(
-        "{}/tests/fixtures/jenkins-recorded/{name}.json",
-        env!("CARGO_MANIFEST_DIR")
-    );
-    serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap()
-}
 
 #[tokio::test]
 async fn a_redirect_answering_a_config_write_is_reported_as_a_login_redirect() {
@@ -1011,14 +942,6 @@ async fn find_restarted_build_matches_queued_item_above_baseline() {
 async fn cancel_force_escalates_stop_to_term_then_kill_through_the_cli() {
     let server = MockServer::start().await;
     let home = tempfile::tempdir().unwrap();
-    let config = home.path().join("config");
-    std::fs::create_dir_all(&config).unwrap();
-    let now = chrono::Utc::now().to_rfc3339();
-    std::fs::write(
-        config.join("update-state.json"),
-        format!(r#"{{"lastCheckedAt":"{now}","minAllowedFetchedAt":"{now}"}}"#),
-    )
-    .unwrap();
 
     Mock::given(method("POST"))
         .and(path("/job/stuck/9/stop"))
@@ -1049,23 +972,13 @@ async fn cancel_force_escalates_stop_to_term_then_kill_through_the_cli() {
         .await;
 
     let build_url = format!("{}/job/stuck/9/", server.uri());
+    let server_uri = server.uri();
     let output = tokio::task::spawn_blocking(move || {
-        let mut command = assert_cmd::Command::cargo_bin("jenkins-cli").unwrap();
-        command
-            .env_clear()
-            .env("HOME", home.path())
-            .env("USERPROFILE", home.path())
-            .env("NO_COLOR", "1")
-            .env("JENKINS_CLI_KEYRING_BACKEND", "null")
-            .env("JENKINS_CLI_CONFIG_DIR", config)
-            .env("JENKINS_URL", server.uri())
+        anon_cli(&home)
+            .env("JENKINS_URL", server_uri)
             .env("JENKINS_USER", "alice")
             .env("JENKINS_API_TOKEN", "secret-token")
-            .env("JENKINS_USE_CRUMB", "false");
-        if let Some(root) = std::env::var_os("SystemRoot") {
-            command.env("SystemRoot", root);
-        }
-        command
+            .env("JENKINS_USE_CRUMB", "false")
             .args(["cancel", "--build-url", &build_url, "--force", "--json"])
             .output()
             .unwrap()
@@ -1346,14 +1259,6 @@ async fn write_endpoints_reject_sso_redirects_and_allow_job_named_login() {
 async fn logs_follow_jsonl_max_bytes_refreshes_result_and_maps_note_stripped_offset() {
     let server = MockServer::start().await;
     let home = tempfile::tempdir().unwrap();
-    let config = home.path().join("config");
-    std::fs::create_dir_all(&config).unwrap();
-    let now = chrono::Utc::now().to_rfc3339();
-    std::fs::write(
-        config.join("update-state.json"),
-        format!(r#"{{"lastCheckedAt":"{now}","minAllowedFetchedAt":"{now}"}}"#),
-    )
-    .unwrap();
 
     let build_url = format!("{}/job/stream/7/", server.uri());
     let status_reads = Arc::new(AtomicUsize::new(0));
@@ -1398,22 +1303,11 @@ async fn logs_follow_jsonl_max_bytes_refreshes_result_and_maps_note_stripped_off
     let cli_build_url = build_url.clone();
     let server_uri = server.uri();
     let output = tokio::task::spawn_blocking(move || {
-        let mut command = assert_cmd::Command::cargo_bin("jenkins-cli").unwrap();
-        command
-            .env_clear()
-            .env("HOME", home.path())
-            .env("USERPROFILE", home.path())
-            .env("NO_COLOR", "1")
-            .env("JENKINS_CLI_KEYRING_BACKEND", "null")
-            .env("JENKINS_CLI_CONFIG_DIR", config)
+        anon_cli(&home)
             .env("JENKINS_URL", server_uri)
             .env("JENKINS_USER", "alice")
             .env("JENKINS_API_TOKEN", "secret-token")
-            .env("JENKINS_USE_CRUMB", "false");
-        if let Some(root) = std::env::var_os("SystemRoot") {
-            command.env("SystemRoot", root);
-        }
-        command
+            .env("JENKINS_USE_CRUMB", "false")
             .args([
                 "logs",
                 "--build-url",

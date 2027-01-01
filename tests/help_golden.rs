@@ -2,38 +2,19 @@
 //! `help-status-{8,9}-columns.txt`. Run with `UPDATE_GOLDENS=1` to rewrite
 //! them after intentional help or command-tree changes.
 
-use std::path::PathBuf;
+mod common;
+
 use std::sync::Mutex;
 
 use clap::CommandFactory;
+use common::{GoldenCase, cli_cases_path, golden_cases};
 use jenkins_cli::cli::commands::Cli;
 use jenkins_cli::cli::help::{
     FULL_HELP_COMMANDS, HelpContext, help_catalog, render_full_help, render_help,
 };
 use jenkins_cli::output::json_success_line;
-use serde::{Deserialize, Serialize};
 
 static CASES_LOCK: Mutex<()> = Mutex::new(());
-
-#[derive(Deserialize, Serialize)]
-struct GoldenCase {
-    name: String,
-    args: Vec<String>,
-    exit: i32,
-    stdout: String,
-    stderr: String,
-}
-
-fn cli_cases_path() -> PathBuf {
-    PathBuf::from(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/cli-golden/cli-cases.json"
-    ))
-}
-
-fn golden_cases() -> Vec<GoldenCase> {
-    serde_json::from_str(&std::fs::read_to_string(cli_cases_path()).unwrap()).unwrap()
-}
 
 fn update_goldens() -> bool {
     std::env::var_os("UPDATE_GOLDENS").is_some_and(|v| !v.is_empty() && v != "0")

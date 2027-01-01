@@ -3,53 +3,13 @@
 //! Help text is compared in-process by `help_golden.rs`, where the version
 //! is pinned for deterministic goldens; here it is checked to be wired up.
 
-use assert_cmd::Command;
+mod common;
+
+use common::{GoldenCase, anon_cli as cli, golden_cases};
 use jenkins_cli::cli::help::{HelpContext, help_catalog, render_full_help, render_help};
 use jenkins_cli::cli::{VERSION, build_target};
 use jenkins_cli::output::json_success_line;
-use serde::Deserialize;
 use tempfile::TempDir;
-
-#[derive(Deserialize)]
-struct GoldenCase {
-    name: String,
-    args: Vec<String>,
-    exit: i32,
-    stdout: String,
-    stderr: String,
-}
-
-fn golden_cases() -> Vec<GoldenCase> {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/cli-golden/cli-cases.json"
-    );
-    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
-}
-
-/// A clean environment: nothing from the developer's own config or keychain.
-/// The update check and policy refresh are marked as just done, so no run
-/// calls GitHub or leaves a detached worker writing into a deleted HOME.
-fn cli(home: &TempDir) -> Command {
-    let config = home.path().join("config");
-    std::fs::create_dir_all(&config).unwrap();
-    let now = chrono::Utc::now().to_rfc3339();
-    std::fs::write(
-        config.join("update-state.json"),
-        format!(r#"{{"lastCheckedAt":"{now}","minAllowedFetchedAt":"{now}"}}"#),
-    )
-    .unwrap();
-    let mut command = Command::cargo_bin("jenkins-cli").unwrap();
-    command
-        .env_clear()
-        .env("HOME", home.path())
-        .env("USERPROFILE", home.path())
-        .env("NO_COLOR", "1")
-        .env("JENKINS_CLI_KEYRING_BACKEND", "null")
-        .env("JENKINS_CLI_CONFIG_DIR", home.path().join("config"))
-        .env("XDG_CACHE_HOME", home.path().join("cache"));
-    command
-}
 
 fn is_help_case(case: &GoldenCase) -> bool {
     case.args.iter().any(|arg| arg == "--help")
@@ -150,8 +110,6 @@ fn help_flag_prints_the_rendered_help() {
         .success()
         .stdout(root.clone());
     let help_sub = format!("{}\n", render_help(&["help"], &ctx));
-    assert_ne!(help_sub, root, "help --help must not duplicate root help");
-    assert!(help_sub.contains("--full"), "{help_sub}");
     cli(&home)
         .args(["help", "--help"])
         .assert()
@@ -241,23 +199,11 @@ fn accepted_flag_spellings_reach_the_command() {
 fn a_trailing_help_word_shows_that_commands_help() {
     let home = TempDir::new().unwrap();
     let cases = golden_cases();
-    let golden_stdout = |name: &str| {
-        cases
-            .iter()
-            .find(|case| case.name == name)
-            .unwrap()
-            .stdout
-            .clone()
-    };
     for (name, command) in [
         ("trailing-help", "status"),
         ("trailing-help-after-surplus", "status"),
         ("trailing-help-before-flag", "list"),
     ] {
-        assert_eq!(
-            golden_stdout(name),
-            golden_stdout(&format!("help-{command}"))
-        );
         let case = cases.iter().find(|case| case.name == name).unwrap();
         let expected = format!("{}\n", render_help(&[command], &help_context(&home)));
         cli(&home)

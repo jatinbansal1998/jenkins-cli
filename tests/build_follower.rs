@@ -6,15 +6,12 @@
 //! timeout. The watch keys need a terminal; the PTY scenarios in
 //! `tests/integration/jenkins-interactive-writes.test.ts` cover them.
 
-use std::sync::Arc;
+mod common;
+
 use std::time::Duration;
 
-use jenkins_cli::config::resolve::EnvConfig;
+use common::{recorded, session};
 use jenkins_cli::error::ErrorCode;
-use jenkins_cli::jenkins::client::JenkinsClient;
-use jenkins_cli::jenkins::http::{Http, HttpOptions};
-use jenkins_cli::logger::Logger;
-use jenkins_cli::session::{OutputMode, Session};
 use jenkins_cli::watch::follow::{BuildFollower, FollowEvent, FollowTarget};
 use serde_json::Value;
 use tempfile::TempDir;
@@ -24,56 +21,13 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 /// Polls this often, so a follow takes milliseconds.
 const INTERVAL_MS: Option<u64> = Some(10);
 
-fn session(server: &MockServer, cache: &TempDir) -> Session {
-    let http = Http::new(HttpOptions {
-        base_url: server.uri(),
-        user: "ci".to_string(),
-        token: Box::new(|| Ok("secret-token".to_string())),
-        anonymous: false,
-        timeout_ms: Some(2_000),
-        transport_retries: Some(0),
-        use_crumb: false,
-        extra_ca_files: vec![],
-        logger: Arc::new(Logger::new(
-            std::env::temp_dir().join("jenkins-cli-follower-tests"),
-            "test",
-        )),
-    })
-    .unwrap();
-    Session {
-        env: EnvConfig {
-            jenkins_url: server.uri(),
-            jenkins_user: "ci".to_string(),
-            jenkins_api_token: "secret-token".to_string().into(),
-            anonymous: false,
-            profile_name: None,
-            branch_param_default: "BRANCH".to_string(),
-            use_crumb: false,
-            folder_depth: 0,
-            timeout_ms: None,
-            transport_retries: None,
-            token_storage: None,
-            protected_profile_name: None,
-            confirm_protected: false,
-        },
-        client: JenkinsClient::new(http, "ci", None),
-        cache_dir: cache.path().to_path_buf(),
-        mode: OutputMode::Plain,
-        git: std::sync::OnceLock::new(),
-    }
-}
-
 /// A response recorded from the disposable controller by
 /// `tests/integration/jenkins-recordings.test.ts`.
 struct Recorded(Value);
 
 impl Recorded {
     fn new(name: &str) -> Recorded {
-        let file = format!(
-            "{}/tests/fixtures/jenkins-recorded/{name}.json",
-            env!("CARGO_MANIFEST_DIR")
-        );
-        Recorded(serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap())
+        Recorded(recorded(name))
     }
 
     /// The request's path and its `tree` query.
