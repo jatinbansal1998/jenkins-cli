@@ -616,7 +616,6 @@ impl JenkinsClient {
             builds,
             oldest_retained_build: payload.first_build.and_then(|b| b.number),
             offset,
-            limit,
             has_next: windowed.len() as u64 > limit,
             has_previous: offset > 0,
         })

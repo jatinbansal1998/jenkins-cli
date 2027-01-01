@@ -15,7 +15,6 @@ use crate::util::lock_mutex;
 
 pub struct Context {
     pub env: EnvSnapshot,
-    pub platform: Platform,
     pub paths: Paths,
     /// Shared with the HTTP client, which logs every request in debug mode.
     pub logger: Arc<Logger>,
@@ -32,13 +31,11 @@ pub struct Context {
 impl Context {
     pub fn from_process() -> Context {
         let env = EnvSnapshot::from_process();
-        let platform = Platform::current();
-        let paths = Paths::resolve(&env, platform);
+        let paths = Paths::resolve(&env, Platform::current());
         let logger = Arc::new(Logger::new(paths.config_dir.clone(), VERSION));
         let stdout_is_tty = output::stdout_is_terminal();
         Context {
             env,
-            platform,
             paths,
             logger,
             stdout_is_tty,

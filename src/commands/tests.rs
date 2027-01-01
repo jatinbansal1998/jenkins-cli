@@ -857,7 +857,6 @@ mod unit_tests {
                 builds,
                 oldest_retained_build: Some(1),
                 offset,
-                limit,
                 has_previous: offset > 0,
                 has_next: end < retained.len(),
             }))
@@ -886,7 +885,6 @@ mod unit_tests {
                 builds: retained[start..end].to_vec(),
                 oldest_retained_build: Some(1),
                 offset,
-                limit,
                 has_previous: offset > 0,
                 has_next: true,
             }))
