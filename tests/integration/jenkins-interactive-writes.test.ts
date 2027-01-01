@@ -15,8 +15,8 @@ import {
   finishedResult,
   jenkinsJson,
   post,
-  postUrl,
   startedBuild,
+  stopBuild,
   until,
 } from "./jenkins-rest";
 import { runInteractiveCliToExit } from "./jenkins-pty";
@@ -32,13 +32,6 @@ async function lastBuildNumber(job: string): Promise<number> {
     `${jenkinsUrl}/job/${job}/api/json?tree=lastBuild[number]`,
   );
   return state.lastBuild?.number ?? 0;
-}
-
-async function stopBuild(buildUrl: string): Promise<void> {
-  if ((await buildState(buildUrl)).building) {
-    await postUrl(`${buildUrl}stop`);
-  }
-  await finishedResult(buildUrl);
 }
 
 /**

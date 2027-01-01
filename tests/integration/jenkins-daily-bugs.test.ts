@@ -13,8 +13,8 @@ import {
   finishedResult,
   jenkinsJson,
   post,
-  postUrl,
   startedBuild,
+  stopBuild,
 } from "./jenkins-rest";
 
 type JsonOutput = {
@@ -46,11 +46,6 @@ function json(result: { stdout: string; output: string }): JsonOutput {
   } catch {
     throw new Error(`Expected JSON on stdout:\n${result.output}`);
   }
-}
-
-async function stopBuild(buildUrl: string): Promise<void> {
-  await postUrl(`${buildUrl}stop`);
-  await finishedResult(buildUrl);
 }
 
 describe.skipIf(!jenkinsUrl)("daily-use bug fixes on real Jenkins", () => {

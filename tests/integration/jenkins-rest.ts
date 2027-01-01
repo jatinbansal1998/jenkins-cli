@@ -5,7 +5,7 @@
 import { expect } from "bun:test";
 import { jenkinsUrl } from "./jenkins/harness";
 
-const adminAuthorization = `Basic ${Buffer.from(
+export const adminAuthorization = `Basic ${Buffer.from(
   `${process.env.JENKINS_INTEGRATION_USER}:${process.env.JENKINS_INTEGRATION_TOKEN}`,
 ).toString("base64")}`;
 
@@ -56,7 +56,7 @@ export async function post(path: string): Promise<Response> {
   return await postUrl(`${jenkinsUrl}${path}`);
 }
 
-export async function postUrl(url: string): Promise<Response> {
+async function postUrl(url: string): Promise<Response> {
   const response = await fetch(url, {
     method: "POST",
     headers: { Authorization: adminAuthorization },
@@ -77,15 +77,9 @@ export async function until<T>(read: () => Promise<T | undefined>): Promise<T> {
   throw new Error("Jenkins did not reach the expected state within 60s.");
 }
 
-/**
- * Triggers `job` and waits until its build runs; returns the build URL. A
- * parameterized job needs `buildWithParameters` to start with its defaults.
- */
-export async function startedBuild(
-  job: string,
-  endpoint: "build" | "buildWithParameters" = "build",
-): Promise<string> {
-  const trigger = await post(`/job/${job}/${endpoint}?delay=0sec`);
+/** Triggers through `path` and waits until the build runs; returns its URL. */
+export async function startedBuildAt(path: string): Promise<string> {
+  const trigger = await post(path);
   expect(trigger.status).toBe(201);
   const queueUrl = trigger.headers.get("location")!;
   return await until(async () => {
@@ -94,6 +88,17 @@ export async function startedBuild(
     );
     return item.executable?.url;
   });
+}
+
+/**
+ * Triggers `job` and waits until its build runs; returns the build URL. A
+ * parameterized job needs `buildWithParameters` to start with its defaults.
+ */
+export async function startedBuild(
+  job: string,
+  endpoint: "build" | "buildWithParameters" = "build",
+): Promise<string> {
+  return await startedBuildAt(`/job/${job}/${endpoint}?delay=0sec`);
 }
 
 export async function buildState(
@@ -108,4 +113,11 @@ export async function finishedResult(buildUrl: string): Promise<string | null> {
     const state = await buildState(buildUrl);
     return state.building ? undefined : state.result;
   });
+}
+
+export async function stopBuild(buildUrl: string): Promise<void> {
+  if ((await buildState(buildUrl)).building) {
+    await postUrl(`${buildUrl}stop`);
+  }
+  await finishedResult(buildUrl);
 }
