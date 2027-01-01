@@ -19,7 +19,7 @@ See [Install](../README.md#install) in the README.
 4. Ensure tap default branch is `main`.
 
 After this, each new `v*` tag release auto-syncs `Formula/jenkins-cli.rb` to the
-tap via `gh repo clone` in `.github/workflows/release.yml`.
+tap via `git clone` (with `gh auth setup-git`) in `.github/workflows/release.yml`.
 
 ## Release flow
 

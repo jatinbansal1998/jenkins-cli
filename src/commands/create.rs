@@ -1,4 +1,4 @@
-//! `create`: make a Jenkins item from a config.xml file or by copying a job.
+//! `job create`: make a Jenkins item from a config.xml file or by copying a job.
 
 use serde::Serialize;
 

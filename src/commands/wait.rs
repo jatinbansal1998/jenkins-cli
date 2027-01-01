@@ -1,6 +1,6 @@
 //! `wait`: poll a build, a queue item or a job's next build until it
-//! finishes, and exit with a code for its result. `build --watch`, `status
-//! --watch`, `cancel` and `replay --follow --json` reuse [`wait_for_build`].
+//! finishes, and exit with a code for its result. `build --watch`, `cancel`
+//! and `replay --follow --json` reuse [`wait_for_build`].
 
 use std::time::Instant;
 
@@ -190,8 +190,7 @@ pub async fn watch_from_menu(
     .await
 }
 
-/// Resolves the selector and waits, as `runWait` does for `wait` itself and
-/// for `status --watch`. `json` keeps stdout for the document.
+/// Resolves the selector and waits. `json` keeps stdout for the document.
 #[allow(clippy::too_many_arguments)]
 pub async fn run_wait(
     ctx: &Context,

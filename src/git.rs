@@ -1,8 +1,9 @@
 //! Local git checkout inspection and remote URL normalisation.
 //!
-//! Calls the `git` binary directly so we never link libgit2; any missing
-//! binary or non-checkout directory returns `None` and leaves commands with
-//! their non-git behaviour.
+//! Reads `.git/HEAD` and `.git/config` directly on the fast path and falls back
+//! to the `git` binary for complex configs so we never link libgit2; any
+//! missing binary or non-checkout directory returns `None` and leaves commands
+//! with their non-git behaviour.
 
 use std::collections::HashMap;
 use std::fs;

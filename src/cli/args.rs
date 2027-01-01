@@ -1,4 +1,4 @@
-//! Global and shared option groups. Help strings match 1.x goldens verbatim.
+//! Global and shared option groups. Help strings are pinned by `cli-golden`.
 
 use clap::{ArgAction, Args};
 

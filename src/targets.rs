@@ -143,7 +143,7 @@ pub async fn resolve_job_target(
 }
 
 /// Like [`resolve_job_target`], without repo-aware git inference (for
-/// commands like `config` and `create` where guessing a job is inappropriate).
+/// commands like `job config` and `job create` where guessing a job is inappropriate).
 pub async fn resolve_job_target_explicit(
     session: &Session,
     job: Option<&str>,
