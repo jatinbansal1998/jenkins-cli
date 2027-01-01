@@ -1,4 +1,4 @@
-//! `config`: print a job's or folder's raw config.xml, or replace it with `--apply`.
+//! `job config`: print a job's or folder's raw config.xml, or replace it with `--apply`.
 
 use serde::Serialize;
 

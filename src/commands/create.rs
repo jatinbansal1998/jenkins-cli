@@ -1,9 +1,8 @@
-//! `create`: make a Jenkins item from a config.xml file or by copying a job.
+//! `job create`: make a Jenkins item from a config.xml file or by copying a job.
 
 use serde::Serialize;
 
 use super::config::read_config_xml;
-use super::open_session_with_target;
 use crate::cli::args::GlobalArgs;
 use crate::cli::commands::CreateArgs;
 use crate::config::resolve::assert_protected_mutation_allowed;
@@ -29,12 +28,13 @@ struct CreatedItem {
 }
 
 pub async fn run(ctx: &Context, global: &GlobalArgs, args: &CreateArgs) -> Result<(), CliError> {
-    let session = open_session_with_target(
-        ctx,
-        global,
-        "job create",
-        &[(UrlFlag::FolderUrl, args.folder_url.as_deref())],
-    )?;
+    let target = args
+        .folder_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| (UrlFlag::FolderUrl, s.to_string()));
+    let session = Session::open_with_target(ctx, global, "job create", false, target)?;
     let created = perform_create(&session, args, !session.interactive()).await?;
     invalidate_job_cache(&session.cache_dir, &session.env.jenkins_url);
     if session.mode == OutputMode::Json {

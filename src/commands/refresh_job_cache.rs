@@ -2,8 +2,6 @@
 //! the job cache is stale. The parent hands over its resolved credentials on stdin, so this process
 //! never reads the config or the keychain.
 
-use std::io::Read;
-
 use crate::context::Context;
 use crate::error::CliError;
 use crate::jenkins::client::JenkinsClient;
@@ -12,9 +10,8 @@ use crate::jobs::{JobCacheEnv, clear_refresh_lock, load_jobs, parse_refresh_payl
 use crate::session::extra_ca_files;
 
 pub async fn run(ctx: &Context) -> Result<(), CliError> {
-    let mut raw = String::new();
     // An unreadable stdin is the same as an empty one: a malformed payload.
-    let _ = std::io::stdin().read_to_string(&mut raw);
+    let raw = std::io::read_to_string(std::io::stdin()).unwrap_or_default();
     let payload = parse_refresh_payload(&raw)?;
     let env = JobCacheEnv {
         jenkins_url: payload.jenkins_url.clone(),

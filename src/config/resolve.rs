@@ -2,11 +2,11 @@
 //! Precedence:
 //! - explicit credentials/overrides: `--url`/`--user`/`--token` (all three),
 //!   `--url` alone (anonymous read-only), or explicit `--profile <name>`;
-//! - with a direct `--build-url`/`--job-url`/`--queue-url`/`--folder-url` and
-//!   no explicit override: match the URL against saved profiles by controller
-//!   origin + path (1 match selects it; >1 picks default if in the set else
-//!   fails ambiguously; 0 matches runs anonymously without sending any
-//!   profile's credentials);
+//! - with a direct Jenkins target URL (positional or `--build-url`/`--job-url`/
+//!   `--queue-url`/`--folder-url`) and no explicit override: match the URL
+//!   against saved profiles by controller origin + path (1 match selects it;
+//!   multiple matches pick default if in the set else fail ambiguously; 0
+//!   matches runs anonymously without sending any profile's credentials);
 //! - otherwise: default profile, then `JENKINS_URL`/`JENKINS_USER`/
 //!   `JENKINS_API_TOKEN` (`JENKINS_URL` alone is anonymous read-only), then an
 //!   inferred controller base URL from the target URL (anonymous read-only);
@@ -40,8 +40,9 @@ pub struct LoadEnvOptions {
     pub url: Option<String>,
     pub user: Option<String>,
     pub api_token: Option<Secret>,
-    /// Direct `--build-url`, `--job-url`, or `--queue-url` to infer a
-    /// controller base URL from when no controller is configured.
+    /// Direct Jenkins target URL (positional or `--build-url`/`--job-url`/
+    /// `--queue-url`/`--folder-url`) to infer a controller base URL from when
+    /// no controller is configured.
     pub target_url: Option<(UrlFlag, String)>,
     pub confirm_protected: bool,
     pub timeout: Option<String>,

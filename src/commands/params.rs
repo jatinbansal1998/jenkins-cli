@@ -1,4 +1,4 @@
-//! `params`: a job's parameter definitions.
+//! `job params`: a job's parameter definitions.
 
 use super::{check_job_exclusivity, open_session_for_target, resolve_command_target};
 use crate::cli::args::GlobalArgs;

@@ -1,5 +1,5 @@
-//! The one build follower. `build --watch`, `wait` (with `status --watch`,
-//! `cancel` and `replay --follow --json`), and `logs` or `replay --follow`
+//! The one build follower. `build --watch`, `wait`, `cancel`,
+//! `replay --follow --json`, and `logs` or `replay --follow`
 //! on a queued build all wait on a build the same way: poll its queue item
 //! until the build exists, then the build until it ends, keep polling while
 //! Jenkins is unavailable, and read the watch keys. Each caller renders the

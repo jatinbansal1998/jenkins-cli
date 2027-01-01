@@ -605,7 +605,6 @@ async fn asset_download_token_fallback_does_not_leak_authorization_across_redire
     let asset = Release {
         tag_name: release_json["tag_name"].as_str().unwrap().to_string(),
         assets: serde_json::from_value(release_json["assets"].clone()).unwrap(),
-        prerelease: false,
         draft: false,
     }
     .asset("checksums.txt")
@@ -719,7 +718,6 @@ async fn storage_origin_429_does_not_trigger_authenticated_api_retry() {
     let asset = Release {
         tag_name: release_json["tag_name"].as_str().unwrap().to_string(),
         assets: serde_json::from_value(release_json["assets"].clone()).unwrap(),
-        prerelease: false,
         draft: false,
     }
     .asset("checksums.txt")
@@ -787,7 +785,6 @@ async fn storage_origin_429_after_authenticated_api_retry_does_not_blame_token()
     let asset = Release {
         tag_name: release_json["tag_name"].as_str().unwrap().to_string(),
         assets: serde_json::from_value(release_json["assets"].clone()).unwrap(),
-        prerelease: false,
         draft: false,
     }
     .asset("checksums.txt")

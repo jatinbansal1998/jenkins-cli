@@ -15,7 +15,6 @@ use crate::util::lock_mutex;
 
 pub struct Context {
     pub env: EnvSnapshot,
-    pub platform: Platform,
     pub paths: Paths,
     /// Shared with the HTTP client, which logs every request in debug mode.
     pub logger: Arc<Logger>,
@@ -25,20 +24,18 @@ pub struct Context {
     /// `None` off a terminal.
     pub terminal_columns: Option<usize>,
     /// One-shot cache for the config read during startup (`debug_default`) so
-    /// `Session::open` does not re-read and re-parse `jenkins-cli-config.json`.
+    /// `Session::open_with_target` does not re-read and re-parse `jenkins-cli-config.json`.
     cached_config: Mutex<Option<Option<LoadedConfig>>>,
 }
 
 impl Context {
     pub fn from_process() -> Context {
         let env = EnvSnapshot::from_process();
-        let platform = Platform::current();
-        let paths = Paths::resolve(&env, platform);
+        let paths = Paths::resolve(&env, Platform::current());
         let logger = Arc::new(Logger::new(paths.config_dir.clone(), VERSION));
         let stdout_is_tty = output::stdout_is_terminal();
         Context {
             env,
-            platform,
             paths,
             logger,
             stdout_is_tty,

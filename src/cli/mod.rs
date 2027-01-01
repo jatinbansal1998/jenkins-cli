@@ -162,7 +162,7 @@ async fn dispatch(
         .and_then(|m| Cli::from_arg_matches(&m))
         .map_err(|e| usage::usage_error(&e, &Cli::command(), &scan))?;
 
-    let debug = match cli.global.debug() {
+    let debug = match cli.global.debug {
         Some(d) => d,
         None => debug_default(&ctx.env, || {
             let loaded = read_config(&ctx.paths.config_file())?;

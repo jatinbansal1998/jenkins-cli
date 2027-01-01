@@ -18,41 +18,26 @@ import {
   runCli,
   withCliHome,
 } from "./jenkins/harness";
-import { jenkinsJson, post, until } from "./jenkins-rest";
+import { git } from "./jenkins-pipeline-helpers";
+import {
+  buildState,
+  finishedResult,
+  jenkinsJson,
+  post,
+  startedBuildAt,
+  until,
+} from "./jenkins-rest";
 import { runInteractiveCliToExit } from "./jenkins-pty";
 
 const down = "\u001b[B";
 const esc = "\u001b";
 
-async function runGit(...args: string[]): Promise<void> {
-  const child = Bun.spawn({
-    cmd: ["git", ...args],
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const stderr = await new Response(child.stderr).text();
-  if ((await child.exited) !== 0) {
-    throw new Error(`git ${args.join(" ")} failed: ${stderr}`);
-  }
-}
 /** Triggers `job` and waits for that build to finish; returns its number. */
 async function finishedBuild(job: string, query = ""): Promise<number> {
   const endpoint = query ? `buildWithParameters${query}` : "build";
-  const trigger = await post(`/job/${job}/${endpoint}`);
-  expect(trigger.status).toBe(201);
-  const queueUrl = trigger.headers.get("location")!;
-  const buildUrl = await until(async () => {
-    const item = await jenkinsJson<{ executable?: { url: string } }>(
-      `${queueUrl}api/json`,
-    );
-    return item.executable?.url;
-  });
-  return await until(async () => {
-    const build = await jenkinsJson<{ building: boolean; number: number }>(
-      `${buildUrl}api/json?tree=building,number`,
-    );
-    return build.building ? undefined : build.number;
-  });
+  const buildUrl = await startedBuildAt(`/job/${job}/${endpoint}`);
+  await finishedResult(buildUrl);
+  return (await buildState(buildUrl)).number;
 }
 
 describe.skipIf(!jenkinsUrl || process.platform === "win32")(
@@ -143,8 +128,7 @@ describe.skipIf(!jenkinsUrl || process.platform === "win32")(
               text: "Action for cli-no-params",
               input: `${down.repeat(6)}\r`,
             },
-            // The menu passes the job URL, so the picker names the job by
-            // it (ops-helpers.ts:54).
+            // The menu passes the job URL, so the picker names the job by it.
             {
               text: `Select a build for ${jenkinsUrl}/job/cli-no-params`,
               input: "\r",
@@ -400,13 +384,13 @@ describe.skipIf(!jenkinsUrl || process.platform === "win32")(
             featureStatus.data.build.revisions[0]?.remoteUrl;
           expect(recordedRemote).toBeString();
 
-          await runGit(
+          await git(
             "clone",
             join(integrationRuntimeDir!, "demo-app.git"),
             checkout,
           );
-          await runGit("-C", checkout, "switch", "feature/infer");
-          await runGit(
+          await git("-C", checkout, "switch", "feature/infer");
+          await git(
             "-C",
             checkout,
             "remote",
@@ -439,7 +423,7 @@ describe.skipIf(!jenkinsUrl || process.platform === "win32")(
           );
 
           // From `worker/` on `main`: `demo-app-worker-deploy` is ranked #1.
-          await runGit("-C", checkout, "switch", "main");
+          await git("-C", checkout, "switch", "main");
           const workerPick = await observeInteractiveCli(
             home,
             ["job", "params", "--no-banner"],
@@ -463,7 +447,7 @@ describe.skipIf(!jenkinsUrl || process.platform === "win32")(
 
           // `build` on a parameterized job puts the current git branch first,
           // labelled "(current git branch)".
-          await runGit("-C", checkout, "switch", "feature/infer");
+          await git("-C", checkout, "switch", "feature/infer");
           const branchPick = await observeInteractiveCli(
             home,
             [

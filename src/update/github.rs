@@ -47,8 +47,6 @@ pub struct Release {
     pub tag_name: String,
     pub assets: Vec<ReleaseAsset>,
     #[serde(default)]
-    pub prerelease: bool,
-    #[serde(default)]
     pub draft: bool,
 }
 

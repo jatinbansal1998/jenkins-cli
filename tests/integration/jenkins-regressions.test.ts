@@ -5,21 +5,12 @@
  */
 import { describe, expect, test } from "bun:test";
 import { invokeCli, jenkinsUrl, withCliHome } from "./jenkins/harness";
-import { finishedResult, startedBuild } from "./jenkins-rest";
-
-const adminAuthorization = `Basic ${Buffer.from(
-  `${process.env.JENKINS_INTEGRATION_USER}:${process.env.JENKINS_INTEGRATION_TOKEN}`,
-).toString("base64")}`;
-
-async function post(path: string): Promise<Response> {
-  const response = await fetch(`${jenkinsUrl}${path}`, {
-    method: "POST",
-    headers: { Authorization: adminAuthorization },
-    redirect: "manual",
-  });
-  await response.body?.cancel();
-  return response;
-}
+import {
+  adminAuthorization,
+  finishedResult,
+  post,
+  startedBuild,
+} from "./jenkins-rest";
 
 async function runJenkinsScript(script: string): Promise<string> {
   const response = await fetch(`${jenkinsUrl}/scriptText`, {

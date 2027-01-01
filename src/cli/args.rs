@@ -1,4 +1,4 @@
-//! Global and shared option groups. Help strings match 1.x goldens verbatim.
+//! Global and shared option groups. Help strings are pinned by `cli-golden`.
 
 use clap::{ArgAction, Args};
 
@@ -67,10 +67,6 @@ pub struct GlobalArgs {
 }
 
 impl GlobalArgs {
-    pub fn debug(&self) -> Option<bool> {
-        self.debug
-    }
-
     pub fn confirm_protected(&self) -> bool {
         self.confirm_protected == Some(true)
     }

@@ -271,8 +271,7 @@
     "typescript/await-thenable": "off",
     "typescript/no-base-to-string": "off",
     "typescript/no-unnecessary-type-conversion": "off",
-    "typescript/no-unnecessary-type-parameters": "off",
-    "typescript/no-redundant-type-constituents": "off"
+    "typescript/no-unnecessary-type-parameters": "off"
   },
   "env": {
     "builtin": true

@@ -388,13 +388,11 @@ pub fn filter_timestamped_log(text: &str, cutoff_ms: i64) -> Result<FilteredLog,
 }
 
 pub fn parse_tail(value: f64) -> Result<usize, CliError> {
-    if value.fract() != 0.0 || value <= 0.0 || value > 9_007_199_254_740_991.0 {
-        return Err(CliError::usage(
-            "Invalid --tail value.",
-            "Provide a positive integer number of lines, for example --tail 100.",
-        ));
-    }
-    Ok(value as usize)
+    crate::commands::parse_positive_int(
+        value,
+        "--tail",
+        "Provide a positive integer number of lines, for example --tail 100.",
+    )
 }
 
 pub fn tail_log_lines(text: &str, count: usize) -> FilteredLog {
@@ -464,14 +462,6 @@ pub fn split_log_slices(text: &str) -> Vec<&str> {
     iter_log_lines(text).collect()
 }
 
-#[cfg(test)]
-pub fn split_log_lines(text: &str) -> Vec<String> {
-    split_log_slices(text)
-        .into_iter()
-        .map(str::to_string)
-        .collect()
-}
-
 pub fn strip_line_ending(line: &str) -> &str {
     line.strip_suffix("\r\n")
         .or_else(|| line.strip_suffix('\n'))
@@ -491,32 +481,23 @@ pub fn transform_log_body<'a>(
     } else {
         Cow::Borrowed(body)
     };
-    if plain {
-        if out.as_bytes().contains(&0x1b)
-            && let Cow::Owned(s) = ANSI.replace_all(&out, "")
-        {
-            out = Cow::Owned(s);
-        }
+    if plain
+        && out.as_bytes().contains(&0x1b)
+        && let Cow::Owned(s) = ANSI.replace_all(&out, "")
+    {
+        out = Cow::Owned(s);
+    }
+    if plain || no_timestamps {
         let prefix_len = log_timestamp_prefix_len(&out);
-        if out
-            .get(prefix_len..)
-            .and_then(|rest| rest.strip_prefix("[Pipeline]"))
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+        if plain
+            && out
+                .get(prefix_len..)
+                .and_then(|rest| rest.strip_prefix("[Pipeline]"))
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
         {
             return None;
         }
         if no_timestamps && prefix_len > 0 {
-            out = match out {
-                Cow::Borrowed(s) => Cow::Borrowed(s.get(prefix_len..).unwrap_or(s)),
-                Cow::Owned(mut s) => {
-                    s.drain(..prefix_len);
-                    Cow::Owned(s)
-                }
-            };
-        }
-    } else if no_timestamps {
-        let prefix_len = log_timestamp_prefix_len(&out);
-        if prefix_len > 0 {
             out = match out {
                 Cow::Borrowed(s) => Cow::Borrowed(s.get(prefix_len..).unwrap_or(s)),
                 Cow::Owned(mut s) => {
@@ -552,10 +533,10 @@ mod tests {
     #[test]
     fn lines_split_on_every_break_kind() {
         assert_eq!(
-            split_log_lines("a\r\nb\nc\rd"),
+            split_log_slices("a\r\nb\nc\rd"),
             vec!["a\r\n", "b\n", "c\r", "d"]
         );
-        assert_eq!(split_log_lines(""), Vec::<String>::new());
+        assert_eq!(split_log_slices(""), Vec::<&str>::new());
     }
 
     #[test]

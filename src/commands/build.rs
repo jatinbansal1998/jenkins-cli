@@ -1019,8 +1019,8 @@ async fn prompt_for_branch(
         dedupe_case_insensitive(&cached_branch_history(cache_dir, jenkins_url, job_url));
     loop {
         let options = branch_picker_options(&choices, &removable, git_branch);
-        let response = prompts::branch_picker("Branch name", options, Some("e.g. main"))?
-            .ok_or_else(operation_cancelled)?;
+        let response =
+            prompts::branch_picker("Branch name", options)?.ok_or_else(operation_cancelled)?;
         if response == BRANCH_REMOVE_VALUE {
             let options: Vec<PromptOption> =
                 removable.iter().map(|b| PromptOption::new(b, b)).collect();

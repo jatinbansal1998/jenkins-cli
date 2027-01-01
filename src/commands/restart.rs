@@ -5,7 +5,10 @@ use serde::Serialize;
 
 use super::build::{finish_watch, follow_triggered_build_logs, watch_triggered};
 use super::input::{JsonInputAction, json_input_action};
-use super::{ActiveBuild, LOCATE_TIMEOUT_MS, build_selector, locate_caused_build};
+use super::{
+    ActiveBuild, JsonBuildSource, LOCATE_TIMEOUT_MS, build_selector, capture_caused_build_baseline,
+    locate_caused_build, print_caused_build_started,
+};
 use crate::cli::commands::BuildArgs;
 use crate::context::Context;
 use crate::error::{CliError, ErrorCode};
@@ -13,7 +16,7 @@ use crate::format::json::{JsonMutationTarget, json_trigger_target};
 use crate::jenkins::http::{PostSubmission, RejectionKind, login_redirect_error};
 use crate::jenkins::models::{BuildPermalink, TriggerBuildResult};
 use crate::jobs::state::record_recent_job;
-use crate::output::{emit_json_success, print_ok, print_warning};
+use crate::output::{emit_json_success, print_ok};
 use crate::session::{OutputMode, Session};
 use crate::targets::{ResolvedTarget, SelectorArgs, TargetPolicy, resolve_build_selector};
 
@@ -26,15 +29,8 @@ struct RestartSource {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct JsonSource {
-    build_url: String,
-    build_number: i64,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
 struct RestartReceipt {
-    source: JsonSource,
+    source: JsonBuildSource,
     stage: String,
     target: JsonMutationTarget,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -78,12 +74,8 @@ pub async fn run_build_restart(
         &format!("{} #{}", source.job_label, source.build_number),
     )?;
 
-    let (last_build, queue_items) = tokio::join!(
-        session.client.get_last_build(&source.job_url),
-        session.client.list_queue_items(),
-    );
-    let after_build_number = last_build?.map_or(source.build_number, |l| l.build_number);
-    let after_queue_id = queue_items?.iter().map(|item| item.id).fold(0, i64::max);
+    let (after_build_number, after_queue_id) =
+        capture_caused_build_baseline(session, &source.job_url, source.build_number).await?;
 
     let submission = session
         .client
@@ -176,7 +168,7 @@ pub async fn run_build_restart(
             emit_json_success(
                 "build",
                 &RestartReceipt {
-                    source: JsonSource {
+                    source: JsonBuildSource {
                         build_url: source.build_url,
                         build_number: source.build_number,
                     },
@@ -230,7 +222,7 @@ pub async fn run_build_restart(
         emit_json_success(
             "build",
             &RestartReceipt {
-                source: JsonSource {
+                source: JsonBuildSource {
                     build_url: source.build_url,
                     build_number: source.build_number,
                 },
@@ -391,17 +383,7 @@ fn print_restart_result(source: &RestartSource, stage: &str, started: Option<&Tr
         "Restarting {} #{} from stage \"{stage}\".",
         source.job_label, source.build_number
     ));
-    if let Some(build_url) = started.and_then(|s| s.build_url.as_deref()) {
-        print_ok(&format!("Build started at {build_url}."));
-    } else if let Some(queue_url) = started.and_then(|s| s.queue_url.as_deref()) {
-        print_ok(&format!("Build queued at {queue_url}."));
-    } else {
-        print_warning(&format!(
-            "Jenkins accepted the restart, but its build did not appear within {}s. Find it with: jenkins-cli history {}",
-            LOCATE_TIMEOUT_MS / 1000,
-            source.job_url
-        ));
-    }
+    print_caused_build_started("restart", &source.job_url, started);
 }
 
 #[cfg(test)]

@@ -16,6 +16,16 @@
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { jenkinsUrl } from "./jenkins/harness";
+import {
+  adminAuthorization,
+  createItem,
+  deleteItem,
+  finishedResult,
+  jenkinsJson,
+  post,
+  startedBuildAt,
+  until,
+} from "./jenkins-rest";
 
 const FIXTURE_DIR = join(import.meta.dir, "..", "fixtures", "jenkins-recorded");
 const RECORDED_ROOT = "http://jenkins.invalid";
@@ -32,10 +42,6 @@ type Recording = {
   scrubbing: string;
   response: { status: number; headers: Record<string, string>; body: string };
 };
-
-const adminAuthorization = `Basic ${Buffer.from(
-  `${process.env.JENKINS_INTEGRATION_USER}:${process.env.JENKINS_INTEGRATION_TOKEN}`,
-).toString("base64")}`;
 
 function scrub(text: string): string {
   for (const token of [
@@ -144,52 +150,6 @@ async function recordOrVerify(name: string, live: Recording): Promise<void> {
   );
 }
 
-async function json<T>(url: string): Promise<T> {
-  const response = await fetch(url, {
-    headers: { Authorization: adminAuthorization },
-  });
-  expect(response.status, url).toBe(200);
-  return (await response.json()) as T;
-}
-
-/** Polls Jenkins until `read` returns a value; Jenkins state is the signal. */
-async function until<T>(read: () => Promise<T | undefined>): Promise<T> {
-  const deadline = Date.now() + 60_000;
-  while (Date.now() < deadline) {
-    const value = await read();
-    if (value !== undefined) return value;
-    await Bun.sleep(250);
-  }
-  throw new Error("Jenkins did not reach the expected state within 60s.");
-}
-
-async function post(path: string, body?: string, type?: string) {
-  const response = await fetch(`${jenkinsUrl}${path}`, {
-    method: "POST",
-    headers: {
-      Authorization: adminAuthorization,
-      ...(type ? { "Content-Type": type } : {}),
-    },
-    body,
-    redirect: "manual",
-  });
-  await response.body?.cancel();
-  return response;
-}
-
-/** Triggers a build with `triggerPath` and returns its URL once it starts. */
-async function startBuild(triggerPath: string): Promise<string> {
-  const trigger = await post(triggerPath);
-  expect(trigger.status).toBe(201);
-  const queueUrl = trigger.headers.get("location")!;
-  return await until(async () => {
-    const item = await json<{ executable?: { url: string } }>(
-      `${queueUrl}api/json`,
-    );
-    return item.executable?.url;
-  });
-}
-
 /** The path of the queue item a trigger created, such as `/queue/item/7/`. */
 function queueItemPath(trigger: Response): string {
   const location = trigger.headers.get("location")!;
@@ -197,19 +157,10 @@ function queueItemPath(trigger: Response): string {
   return location.slice(jenkinsUrl!.length);
 }
 
-async function finished(buildUrl: string): Promise<void> {
-  await until(async () => {
-    const build = await json<{ building: boolean }>(
-      `${buildUrl}api/json?tree=building`,
-    );
-    return build.building ? undefined : true;
-  });
-}
-
 describe.skipIf(!jenkinsUrl)("recorded Jenkins responses", () => {
   test("a finished build's artifact listing", async () => {
-    const buildUrl = await startBuild("/job/cli-smoke/buildWithParameters");
-    await finished(buildUrl);
+    const buildUrl = await startedBuildAt("/job/cli-smoke/buildWithParameters");
+    await finishedResult(buildUrl);
     const path = `${new URL(buildUrl).pathname.slice(new URL(jenkinsUrl!).pathname.length)}api/json?tree=artifacts[fileName,relativePath],number`;
     await recordOrVerify("build-artifacts", await capture("GET", path));
   }, 90_000);
@@ -279,16 +230,14 @@ describe.skipIf(!jenkinsUrl)("recorded Jenkins responses", () => {
     <sandbox>true</sandbox>
   </definition>
 </flow-definition>`;
-    expect(
-      (await post(`/createItem?name=${job}`, config, "application/xml")).status,
-    ).toBe(200);
+    await createItem(job, config);
     const runBuild = (hold: boolean) =>
-      startBuild(`${jobPath}buildWithParameters?HOLD=${hold}`);
+      startedBuildAt(`${jobPath}buildWithParameters?HOLD=${hold}`);
     const source = await runBuild(false);
-    await finished(source);
+    await finishedResult(source);
     const holding = await runBuild(true);
     await until(async () => {
-      const inputs = await json<unknown[]>(
+      const inputs = await jenkinsJson<unknown[]>(
         `${holding}wfapi/pendingInputActions`,
       );
       return inputs.length > 0 ? true : undefined;
@@ -307,7 +256,7 @@ describe.skipIf(!jenkinsUrl)("recorded Jenkins responses", () => {
     const causes = "actions[causes[_class,shortDescription,userId]]";
     const queuePath = `/queue/api/json?tree=items[id,task[url],${causes}]`;
     const queueId = await until(async () => {
-      const queue = await json<{ items: { id: number }[] }>(
+      const queue = await jenkinsJson<{ items: { id: number }[] }>(
         `${jenkinsUrl}${queuePath}`,
       );
       return queue.items.length === 1 ? queue.items[0]!.id : undefined;
@@ -317,12 +266,12 @@ describe.skipIf(!jenkinsUrl)("recorded Jenkins responses", () => {
     // Releasing build 2 lets the queued replay run as build 3.
     expect((await post(`${jobPath}2/stop`)).status).toBe(302);
     const replayed = await until(async () => {
-      const item = await json<{ executable?: { url: string } }>(
+      const item = await jenkinsJson<{ executable?: { url: string } }>(
         `${jenkinsUrl}/queue/item/${queueId}/api/json`,
       );
       return item.executable?.url;
     });
-    await finished(replayed);
+    await finishedResult(replayed);
     await recordOrVerify(
       "replay-builds",
       await capture(
@@ -330,7 +279,7 @@ describe.skipIf(!jenkinsUrl)("recorded Jenkins responses", () => {
         `${jobPath}api/json?tree=builds[number,${causes}]{0,20}`,
       ),
     );
-    expect((await post(`${jobPath}doDelete`)).status).toBe(302);
+    await deleteItem(job);
   }, 120_000);
 
   test("a queue item Jenkins does not know", async () => {
@@ -368,7 +317,7 @@ describe.skipIf(!jenkinsUrl)("recorded Jenkins responses", () => {
     expect(started.status).toBe(201);
     const startedPath = queueItemPath(started);
     const buildUrl = await until(async () => {
-      const item = await json<{ executable?: { url: string } }>(
+      const item = await jenkinsJson<{ executable?: { url: string } }>(
         `${jenkinsUrl}${startedPath}api/json`,
       );
       return item.executable?.url;
@@ -377,7 +326,7 @@ describe.skipIf(!jenkinsUrl)("recorded Jenkins responses", () => {
       "queue-item-started",
       await capture("GET", `${startedPath}${tree}`),
     );
-    await finished(buildUrl);
+    await finishedResult(buildUrl);
   }, 90_000);
 
   test("a job's whole build history", async () => {
@@ -386,18 +335,12 @@ describe.skipIf(!jenkinsUrl)("recorded Jenkins responses", () => {
     // fields are the CLI's (build_history_fields in
     // src/jenkins/client.rs).
     const job = "cli-recording-history";
-    expect(
-      (
-        await post(
-          `/createItem?name=${job}`,
-          "<project><builders/></project>",
-          "application/xml",
-        )
-      ).status,
-    ).toBe(200);
+    await createItem(job, "<project><builders/></project>");
     // One at a time: Jenkins merges a trigger into an identical queued one.
     for (let run = 0; run < 4; run += 1) {
-      await finished(await startBuild(`/job/${job}/build?delay=0sec`));
+      await finishedResult(
+        await startedBuildAt(`/job/${job}/build?delay=0sec`),
+      );
     }
     const fields =
       "number,result,building,timestamp,duration,estimatedDuration,actions[parameters[name,value],_class,lastBuiltRevision[SHA1,branch[name]],remoteUrls,causes[shortDescription,userId,userName]]";
@@ -408,7 +351,7 @@ describe.skipIf(!jenkinsUrl)("recorded Jenkins responses", () => {
         `/job/${job}/api/json?tree=builds[${fields}],lastBuild[number]`,
       ),
     );
-    expect((await post(`/job/${job}/doDelete`)).status).toBe(302);
+    await deleteItem(job);
   }, 120_000);
 
   test("a job's finished last build, as its status reads it", async () => {
@@ -429,11 +372,9 @@ describe.skipIf(!jenkinsUrl)("recorded Jenkins responses", () => {
   </properties>
   <builders/>
 </project>`;
-    expect(
-      (await post(`/createItem?name=${job}`, config, "application/xml")).status,
-    ).toBe(200);
-    await finished(
-      await startBuild(`/job/${job}/buildWithParameters?BRANCH=release`),
+    await createItem(job, config);
+    await finishedResult(
+      await startedBuildAt(`/job/${job}/buildWithParameters?BRANCH=release`),
     );
     await recordOrVerify(
       "job-last-build",
@@ -442,7 +383,7 @@ describe.skipIf(!jenkinsUrl)("recorded Jenkins responses", () => {
         `/job/${job}/api/json?tree=disabled,lastBuild[number,result,building,timestamp,duration,estimatedDuration]`,
       ),
     );
-    expect((await post(`/job/${job}/doDelete`)).status).toBe(302);
+    await deleteItem(job);
   }, 90_000);
 
   test("what wait --job-url reads: last build, an empty queue, the build", async () => {
@@ -450,17 +391,9 @@ describe.skipIf(!jenkinsUrl)("recorded Jenkins responses", () => {
     // first get_build_status of a build (build_details_fields) in
     // src/jenkins/client.rs.
     const job = "cli-recording-wait";
-    expect(
-      (
-        await post(
-          `/createItem?name=${job}`,
-          "<project><builders/></project>",
-          "application/xml",
-        )
-      ).status,
-    ).toBe(200);
-    const buildUrl = await startBuild(`/job/${job}/build?delay=0sec`);
-    await finished(buildUrl);
+    await createItem(job, "<project><builders/></project>");
+    const buildUrl = await startedBuildAt(`/job/${job}/build?delay=0sec`);
+    await finishedResult(buildUrl);
     await recordOrVerify(
       "wait-last-build",
       await capture(
@@ -471,7 +404,7 @@ describe.skipIf(!jenkinsUrl)("recorded Jenkins responses", () => {
     const queuePath =
       "/queue/api/json?tree=items[id,url,why,inQueueSince,blocked,buildable,stuck,cancelled,task[name,url]]";
     await until(async () => {
-      const queue = await json<{ items: unknown[] }>(
+      const queue = await jenkinsJson<{ items: unknown[] }>(
         `${jenkinsUrl}${queuePath}`,
       );
       return queue.items.length === 0 ? true : undefined;
@@ -483,6 +416,6 @@ describe.skipIf(!jenkinsUrl)("recorded Jenkins responses", () => {
       "build-status",
       await capture("GET", `/job/${job}/1/api/json?tree=${fields}`),
     );
-    expect((await post(`/job/${job}/doDelete`)).status).toBe(302);
+    await deleteItem(job);
   }, 90_000);
 });

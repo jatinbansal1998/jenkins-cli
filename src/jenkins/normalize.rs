@@ -150,7 +150,6 @@ pub(crate) fn normalize_node_summary(c: &ApiComputer) -> NodeSummary {
         offline: c.offline == Some(true),
         temporarily_offline: c.temporarily_offline == Some(true),
         offline_cause_reason: normalize_optional_string(c.offline_cause_reason.as_deref()),
-        num_executors: num,
         busy_executors: busy,
         total_executors: num.max(busy),
         labels: c

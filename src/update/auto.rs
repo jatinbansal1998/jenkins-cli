@@ -144,7 +144,6 @@ mod tests {
         Release {
             tag_name: tag.to_string(),
             assets: vec![],
-            prerelease: false,
             draft: false,
         }
     }

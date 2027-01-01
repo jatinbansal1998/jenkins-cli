@@ -6,7 +6,8 @@ use serde::Serialize;
 use super::logs::{DEFAULT_LOG_POLL_MS, follow_build, wait_for_queued_build};
 use super::wait::{WaitOptions, wait_for_build};
 use super::{
-    LOCATE_TIMEOUT_MS, locate_caused_build, open_session_for_target, read_path_or_stdin,
+    JsonBuildSource, LOCATE_TIMEOUT_MS, capture_caused_build_baseline, locate_caused_build,
+    open_session_for_target, print_caused_build_started, read_path_or_stdin,
     resolve_command_target,
 };
 use crate::cli::args::GlobalArgs;
@@ -18,7 +19,7 @@ use crate::format::json::{JsonMutationTarget, json_trigger_target};
 use crate::jenkins::http::{PostSubmission, RejectionKind};
 use crate::jenkins::models::{ReplayScripts, TriggerBuildResult};
 use crate::jobs::state::record_recent_job;
-use crate::output::{emit_json_success, print_ok, print_warning, write_stdout};
+use crate::output::{emit_json_success, print_ok, write_stdout};
 use crate::session::{OutputMode, Session};
 use crate::targets::{ResolvedTarget, SelectorArgs, TargetPolicy, resolve_build_selector};
 use crate::watch::follow::FollowTarget;
@@ -37,15 +38,8 @@ struct Replay {
 }
 
 #[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct JsonSource {
-    build_url: String,
-    build_number: i64,
-}
-
-#[derive(Debug, Serialize)]
 struct ReplayReceipt {
-    source: JsonSource,
+    source: JsonBuildSource,
     target: JsonMutationTarget,
     #[serde(skip_serializing_if = "Option::is_none")]
     result: Option<String>,
@@ -75,7 +69,7 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &ReplayArgs) -> Resul
     }
     let replay = submit_replay(&session, args, &selector, non_interactive).await?;
     if json {
-        let source = JsonSource {
+        let source = JsonBuildSource {
             build_url: replay.source.build_url.clone(),
             build_number: replay.source.build_number,
         };
@@ -212,12 +206,8 @@ async fn submit_replay(
             .iter()
             .any(|(k, v)| original.loaded_scripts.get(k) != Some(v));
 
-    let (last_build, queue_items) = tokio::join!(
-        client.get_last_build(&source.job_url),
-        client.list_queue_items()
-    );
-    let after_build_number = last_build?.map_or(source.build_number, |l| l.build_number);
-    let after_queue_id = queue_items?.iter().map(|item| item.id).fold(0, i64::max);
+    let (after_build_number, after_queue_id) =
+        capture_caused_build_baseline(session, &source.job_url, source.build_number).await?;
 
     let submission = client
         .replay_build(&source.build_url, &source.job_url, &scripts)
@@ -383,18 +373,7 @@ fn print_replay_result(replay: &Replay) {
         },
         source.build_number
     ));
-    let started = replay.started.as_ref();
-    if let Some(build_url) = started.and_then(|s| s.build_url.as_deref()) {
-        print_ok(&format!("Build started at {build_url}."));
-    } else if let Some(queue_url) = started.and_then(|s| s.queue_url.as_deref()) {
-        print_ok(&format!("Build queued at {queue_url}."));
-    } else {
-        print_warning(&format!(
-            "Jenkins accepted the replay, but its build did not appear within {}s. Find it with: jenkins-cli history {}",
-            LOCATE_TIMEOUT_MS / 1000,
-            source.job_url
-        ));
-    }
+    print_caused_build_started("replay", &source.job_url, replay.started.as_ref());
 }
 
 fn not_found_to_follow(source: &ReplayTarget) -> CliError {

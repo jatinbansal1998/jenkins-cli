@@ -449,7 +449,6 @@ api_struct! {
 api_struct! {
     pub(crate) struct ApiBuildAnnotations {
         number: i64,
-        url: String,
         keep_log: bool,
         display_name: String,
         @nullable description: String,
@@ -808,7 +807,6 @@ pub struct BuildHistoryPage {
     pub builds: Vec<BuildStatus>,
     pub oldest_retained_build: Option<i64>,
     pub offset: u64,
-    pub limit: u64,
     pub has_next: bool,
     pub has_previous: bool,
 }
@@ -839,7 +837,6 @@ pub struct NodeSummary {
     pub offline: bool,
     pub temporarily_offline: bool,
     pub offline_cause_reason: Option<String>,
-    pub num_executors: f64,
     pub busy_executors: f64,
     pub total_executors: f64,
     pub labels: Vec<String>,
@@ -936,13 +933,17 @@ pub struct RestartInfo {
     pub restartable_stages: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BuildAnnotations {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub build_number: Option<i64>,
     pub build_url: String,
-    pub keep_log: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    pub keep_log: bool,
 }
 
 #[cfg(test)]

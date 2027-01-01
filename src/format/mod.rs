@@ -166,7 +166,7 @@ fn format_table_inner(rows: &[Vec<String>], trim: bool) -> String {
         let line = row
             .iter()
             .enumerate()
-            .map(|(c, cell)| pad_end(cell, widths[c]))
+            .map(|(c, cell)| format!("{cell:<width$}", width = widths[c]))
             .collect::<Vec<_>>()
             .join("  ");
         lines.push(if trim {
@@ -176,10 +176,6 @@ fn format_table_inner(rows: &[Vec<String>], trim: bool) -> String {
         });
     }
     lines.join("\n")
-}
-
-pub fn pad_end(value: &str, width: usize) -> String {
-    format!("{value:<width$}")
 }
 
 pub fn truncate_cell(value: &str, max_width: usize) -> String {

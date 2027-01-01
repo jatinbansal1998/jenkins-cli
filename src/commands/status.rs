@@ -198,7 +198,7 @@ async fn run_interactive(
                 job_url: url.clone(),
                 job_label: url.clone(),
             }],
-            None => resolve_job_targets(session, Some(&job_query), None, false, true).await?,
+            None => resolve_job_targets(session, &job_query).await?,
         };
         let recent_urls: Vec<&str> = targets.iter().map(|t| t.job_url.as_str()).collect();
         let (reads, ()) = tokio::join!(
@@ -243,7 +243,6 @@ async fn run_interactive(
                     &target.job_url,
                     &target.job_label,
                     shown,
-                    None,
                     &exit_code,
                 )
                 .await;

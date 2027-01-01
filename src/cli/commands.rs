@@ -1,4 +1,4 @@
-//! The full command tree. Declaration order matches 1.x help order.
+//! The full command tree. Declaration order controls `--help` order.
 
 use clap::{ArgAction, Args, Parser, Subcommand};
 

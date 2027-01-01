@@ -365,8 +365,7 @@ impl JenkinsClient {
         let ctx = "update job config";
         let req = PostRequest::new(join_url(job_url, "config.xml"), ctx)
             .body(config_xml)
-            .content_type(XML_CONTENT_TYPE)
-            .manual_redirects();
+            .content_type(XML_CONTENT_TYPE);
         let resp = self.http.post(&req, WriteKind::Idempotent).await?;
         if resp.status().is_redirection() {
             return Err(self.http.login_redirect_error(ctx));
@@ -393,7 +392,7 @@ impl JenkinsClient {
         let ctx = "create item";
         let parent = parent_url.unwrap_or(self.http.base_url());
         let mut url = parse_url(&join_url(parent, "createItem"))?;
-        let mut req = PostRequest::new("", ctx).manual_redirects();
+        let mut req = PostRequest::new("", ctx);
         {
             let mut q = url.query_pairs_mut();
             q.append_pair("name", name);
@@ -433,8 +432,7 @@ impl JenkinsClient {
                 continue;
             }
             let ctx = "save the copied job";
-            let mut req =
-                PostRequest::new(join_url(&url, "submitDescription"), ctx).manual_redirects();
+            let mut req = PostRequest::new(join_url(&url, "submitDescription"), ctx);
             if let Some(desc) = state.description.flatten() {
                 req = req
                     .body(form_body(&[("description", desc.as_str())]))
@@ -616,7 +614,6 @@ impl JenkinsClient {
             builds,
             oldest_retained_build: payload.first_build.and_then(|b| b.number),
             offset,
-            limit,
             has_next: windowed.len() as u64 > limit,
             has_previous: offset > 0,
         })
@@ -1062,8 +1059,7 @@ impl JenkinsClient {
             ));
         }
         let ctx = "cancel queue item";
-        let req = PostRequest::new(self.with_base(&format!("queue/cancelItem?id={id}")), ctx)
-            .manual_redirects();
+        let req = PostRequest::new(self.with_base(&format!("queue/cancelItem?id={id}")), ctx);
         let resp = self.http.post(&req, WriteKind::Idempotent).await?;
         self.expect_same_origin_write_response(resp, &req.url, ctx)
             .await?;
@@ -1072,7 +1068,7 @@ impl JenkinsClient {
 
     pub async fn stop_build(&self, build_url: &str) -> Result<(), CliError> {
         let ctx = "stop build";
-        let req = PostRequest::new(join_url(build_url, "stop"), ctx).manual_redirects();
+        let req = PostRequest::new(join_url(build_url, "stop"), ctx);
         let resp = self.http.post(&req, WriteKind::Idempotent).await?;
         self.expect_same_origin_write_response(resp, &req.url, ctx)
             .await
@@ -1099,7 +1095,7 @@ impl JenkinsClient {
         endpoint: &str,
         ctx: &str,
     ) -> Result<bool, CliError> {
-        let req = PostRequest::new(join_url(build_url, endpoint), ctx).manual_redirects();
+        let req = PostRequest::new(join_url(build_url, endpoint), ctx);
         let resp = self.http.post(&req, WriteKind::Idempotent).await?;
         if resp.status() == StatusCode::NOT_FOUND {
             return Ok(false);
@@ -1133,7 +1129,7 @@ impl JenkinsClient {
     /// idempotent: callers must check `get_build_annotations` first.
     pub async fn toggle_keep_build(&self, build_url: &str) -> Result<(), CliError> {
         let ctx = "toggle build keep";
-        let req = PostRequest::new(join_url(build_url, "toggleLogKeep"), ctx).manual_redirects();
+        let req = PostRequest::new(join_url(build_url, "toggleLogKeep"), ctx);
         let resp = self.http.post(&req, WriteKind::NonIdempotent).await?;
         self.expect_same_origin_write_response(resp, &req.url, ctx)
             .await
@@ -1148,8 +1144,7 @@ impl JenkinsClient {
         let ctx = "update build description";
         let req = PostRequest::new(join_url(build_url, "submitDescription"), ctx)
             .body(form_body(&[("description", description)]))
-            .content_type("application/x-www-form-urlencoded; charset=UTF-8")
-            .manual_redirects();
+            .content_type("application/x-www-form-urlencoded; charset=UTF-8");
         let resp = self.http.post(&req, WriteKind::Idempotent).await?;
         self.expect_same_origin_write_response(resp, &req.url, ctx)
             .await
@@ -1171,8 +1166,7 @@ impl JenkinsClient {
         .to_string();
         let req = PostRequest::new(join_url(build_url, "configSubmit"), ctx)
             .body(form_body(&[("json", json.as_str())]))
-            .content_type("application/x-www-form-urlencoded; charset=UTF-8")
-            .manual_redirects();
+            .content_type("application/x-www-form-urlencoded; charset=UTF-8");
         let resp = self.http.post(&req, WriteKind::Idempotent).await?;
         self.expect_same_origin_write_response(resp, &req.url, ctx)
             .await
@@ -1435,7 +1429,7 @@ impl JenkinsClient {
         let ctx = "restart pipeline from stage";
         let mut url = parse_url(&join_url(build_url, "restart/restartPipeline"))?;
         url.query_pairs_mut().append_pair("stageName", stage_name);
-        let req = PostRequest::new(url.as_str(), ctx).manual_redirects();
+        let req = PostRequest::new(url.as_str(), ctx);
         self.http.prepare_post().await?;
         let deadline = tokio::time::Instant::now() + self.http.timeout();
         let resp =
@@ -1785,8 +1779,7 @@ impl JenkinsClient {
             self.with_base("pipeline-model-converter/validateJenkinsfile"),
             ctx,
         )
-        .body(form_body(&[("jenkinsfile", jenkinsfile)]))
-        .manual_redirects();
+        .body(form_body(&[("jenkinsfile", jenkinsfile)]));
         let resp = self.http.post(&req, WriteKind::Idempotent).await?;
         if resp.status().is_redirection() {
             return Err(self.http.login_redirect_error(ctx));
@@ -1873,7 +1866,7 @@ impl JenkinsClient {
             },
         ))?;
         url.query_pairs_mut().append_pair("delay", "0sec");
-        let mut req = PostRequest::new(url.as_str(), "trigger build").manual_redirects();
+        let mut req = PostRequest::new(url.as_str(), "trigger build");
         if !filtered.is_empty() {
             let pairs: Vec<(&str, &str)> = filtered.into_iter().collect();
             req = req.body(form_body(&pairs));

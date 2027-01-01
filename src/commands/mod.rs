@@ -29,15 +29,17 @@ pub mod wait;
 use std::cell::Cell;
 use std::time::{Duration, Instant};
 
+use serde::Serialize;
+
 use crate::cli::args::{GlobalArgs, JobArgs};
-use crate::cli::commands::BuildTargetArgs;
 use crate::context::Context;
 use crate::error::{CliError, ErrorCode};
 use crate::flows::{ActionEffect, MenuAction};
 use crate::jenkins::models::{BuildPermalink, TriggerBuildResult};
+use crate::output::{print_ok, print_warning};
 use crate::session::Session;
 use crate::targets::{
-    RawTargetArgs, ResolvedTarget, ResolvedTargetArgs, SelectorArgs, TargetPolicy, UrlFlag,
+    RawTargetArgs, ResolvedTarget, ResolvedTargetArgs, SelectorArgs, TargetPolicy,
     resolve_job_target, resolve_target_args,
 };
 use crate::watch::started_triggered_build;
@@ -121,27 +123,7 @@ pub fn open_session(
     global: &GlobalArgs,
     command: &str,
 ) -> Result<Session, CliError> {
-    Session::open(ctx, global, command, false)
-}
-
-/// First non-empty target URL flag, for inferring a controller base URL when
-/// none is configured.
-pub fn first_target_url(candidates: &[(UrlFlag, Option<&str>)]) -> Option<(UrlFlag, String)> {
-    candidates.iter().find_map(|&(flag, raw)| {
-        let trimmed = raw?.trim();
-        (!trimmed.is_empty()).then(|| (flag, trimmed.to_string()))
-    })
-}
-
-/// The session for a command that accepts direct `--build-url`, `--job-url`,
-/// or `--queue-url` selectors.
-pub fn open_session_with_target(
-    ctx: &Context,
-    global: &GlobalArgs,
-    command: &str,
-    candidates: &[(UrlFlag, Option<&str>)],
-) -> Result<Session, CliError> {
-    Session::open_with_target(ctx, global, command, false, first_target_url(candidates))
+    Session::open_with_target(ctx, global, command, false, None)
 }
 
 /// The session for a command whose target arguments were resolved by
@@ -200,16 +182,6 @@ pub fn build_selector(
     resolve_command_target(job, build, build_url, queue_url, policy)?.into_selector(build)
 }
 
-pub fn build_target_selector(args: &BuildTargetArgs) -> Result<SelectorArgs, CliError> {
-    build_selector(
-        &args.job,
-        args.build.build.as_deref(),
-        args.build_url.build_url.as_deref(),
-        None,
-        TargetPolicy::BuildOrJob,
-    )
-}
-
 /// Resolves a `ResolvedTarget` to a completed build URL, label and optional number.
 pub async fn resolve_completed_build(
     session: &Session,
@@ -253,7 +225,6 @@ pub async fn resolve_completed_build(
 }
 
 /// Shared menu action dispatch for the `list` and `status` job menus.
-#[allow(clippy::too_many_arguments)]
 pub async fn dispatch_job_menu_action(
     ctx: &Context,
     session: &Session,
@@ -261,7 +232,6 @@ pub async fn dispatch_job_menu_action(
     job_url: &str,
     job_label: &str,
     shown_build_url: Option<&str>,
-    interval: Option<&str>,
     exit_code: &Cell<u8>,
 ) -> Result<ActionEffect, CliError> {
     let flag = [format!("--job-url={job_url}")];
@@ -276,7 +246,7 @@ pub async fn dispatch_job_menu_action(
             history::run_with(ctx, session, &command_args(&flag)).await?;
         }
         MenuAction::Watch => {
-            let waited = watch_from_menu(ctx, session, flag[0].clone(), interval).await?;
+            let waited = watch_from_menu(ctx, session, flag[0].clone()).await?;
             if waited.cancelled {
                 return Ok(ActionEffect::WatchCancelled);
             }
@@ -294,7 +264,7 @@ pub async fn dispatch_job_menu_action(
             run_pending_inputs_menu(ctx, session, opened_from).await?;
         }
         MenuAction::Cancel => cancel::run_with(ctx, session, &command_args(&flag)).await?,
-        MenuAction::Rerun => rerun::run_with(session, &command_args(&flag)).await?,
+        MenuAction::Rerun => rerun::run_with(session, job_url).await?,
         MenuAction::RerunLast => rerun::run_rerun_last(session, job_url).await?,
         MenuAction::Search | MenuAction::Exit | MenuAction::Done => {
             return Ok(ActionEffect::Error);
@@ -341,26 +311,77 @@ pub fn read_path_or_stdin(path: &str) -> std::io::Result<String> {
     if path != "-" {
         return std::fs::read_to_string(path);
     }
-    let mut text = String::new();
-    std::io::Read::read_to_string(&mut std::io::stdin(), &mut text).map(|_| text)
+    std::io::read_to_string(std::io::stdin())
+}
+
+/// A positive whole number within JS safe-integer range for CLI flags.
+pub fn parse_positive_int(value: f64, flag: &str, hint: &str) -> Result<usize, CliError> {
+    if value.fract() != 0.0 || value <= 0.0 || value > 9_007_199_254_740_991.0 {
+        return Err(CliError::usage(format!("Invalid {flag} value."), hint));
+    }
+    Ok(value as usize)
+}
+
+pub fn parse_opt_positive_int(
+    value: Option<f64>,
+    flag: &str,
+    hint: &str,
+) -> Result<Option<usize>, CliError> {
+    value.map(|v| parse_positive_int(v, flag, hint)).transpose()
 }
 
 /// `--limit`: a positive whole number.
 pub fn parse_limit(value: Option<f64>) -> Result<Option<usize>, CliError> {
-    let Some(value) = value else {
-        return Ok(None);
-    };
-    if value.fract() != 0.0 || value <= 0.0 || value > 9_007_199_254_740_991.0 {
-        return Err(CliError::usage(
-            "Invalid --limit value.",
-            vec!["Provide a positive integer, for example --limit 20.".to_string()],
-        ));
-    }
-    Ok(Some(value as usize))
+    parse_opt_positive_int(
+        value,
+        "--limit",
+        "Provide a positive integer, for example --limit 20.",
+    )
 }
 
 pub(crate) const LOCATE_TIMEOUT_MS: u64 = 10_000;
 const LOCATE_POLL_MS: u64 = 500;
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct JsonBuildSource {
+    pub(crate) build_url: String,
+    pub(crate) build_number: i64,
+}
+
+/// Captures `(last_build_number, highest_queue_id)` before a non-idempotent
+/// restart/replay POST so pre-existing builds and queue items are ignored.
+pub(crate) async fn capture_caused_build_baseline(
+    session: &Session,
+    job_url: &str,
+    fallback_build_number: i64,
+) -> Result<(i64, i64), CliError> {
+    let (last_build, queue_items) = tokio::join!(
+        session.client.get_last_build(job_url),
+        session.client.list_queue_items(),
+    );
+    let after_build_number = last_build?.map_or(fallback_build_number, |l| l.build_number);
+    let after_queue_id = queue_items?.iter().map(|item| item.id).fold(0, i64::max);
+    Ok((after_build_number, after_queue_id))
+}
+
+/// Prints the started/queued/timeout follow-up line for a restart or replay.
+pub(crate) fn print_caused_build_started(
+    action: &str,
+    job_url: &str,
+    started: Option<&TriggerBuildResult>,
+) {
+    if let Some(build_url) = started.and_then(|s| s.build_url.as_deref()) {
+        print_ok(&format!("Build started at {build_url}."));
+    } else if let Some(queue_url) = started.and_then(|s| s.queue_url.as_deref()) {
+        print_ok(&format!("Build queued at {queue_url}."));
+    } else {
+        print_warning(&format!(
+            "Jenkins accepted the {action}, but its build did not appear within {}s. Find it with: jenkins-cli history {job_url}",
+            LOCATE_TIMEOUT_MS / 1000,
+        ));
+    }
+}
 
 /// Polls `find` until a caused build or queue item appears, or the locate window expires.
 pub(crate) async fn locate_caused_build<F, Fut>(

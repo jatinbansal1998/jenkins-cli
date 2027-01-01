@@ -106,9 +106,10 @@ upload, bearer/OIDC/mTLS auth.
     only.
   - Do: add `pull_request` trigger.
 
-- [ ] **H3. No automated dependency updates.**
-  - Today: no `.github/dependabot.yml` or Renovate config.
-  - Do: add Dependabot for Cargo, the Bun harness and GitHub Actions, weekly.
+- [ ] **H3. Incomplete automated dependency updates.**
+  - Today: `.github/dependabot.yml` covers `github-actions` only; Cargo and Bun
+    dependencies have no automated updates.
+  - Do: add Cargo and Bun ecosystems to `.github/dependabot.yml`, weekly.
 
 - [ ] **H4. CI matrix is x64 only.**
   - Today: Linux arm64 binaries are built at release and post-merge, never

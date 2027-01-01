@@ -3,7 +3,7 @@
 //!
 //! - macOS: every call runs `/usr/bin/security`. Items 1.x created trust that
 //!   tool, so reading them through it never shows an access dialog; a Rust
-//!   binary calling Security.framework itself would (plan R2).
+//!   binary calling Security.framework itself would.
 //! - Linux: Secret Service through the `keyring` crate. Released 1.x Linux
 //!   builds stored through the same crate (cross-keychain's native module);
 //!   builds without it fell back to `secret-tool`, whose items carry no

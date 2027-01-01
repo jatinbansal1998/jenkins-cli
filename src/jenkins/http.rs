@@ -76,7 +76,6 @@ pub struct PostRequest {
     pub context: String,
     pub body: Option<String>,
     pub content_type: Option<String>,
-    pub redirects: Redirects,
 }
 
 impl PostRequest {
@@ -86,7 +85,6 @@ impl PostRequest {
             context: context.into(),
             body: None,
             content_type: None,
-            redirects: Redirects::Follow,
         }
     }
 
@@ -97,11 +95,6 @@ impl PostRequest {
 
     pub fn content_type(mut self, ct: impl Into<String>) -> Self {
         self.content_type = Some(ct.into());
-        self
-    }
-
-    pub fn manual_redirects(mut self) -> Self {
-        self.redirects = Redirects::Manual;
         self
     }
 }
@@ -525,7 +518,7 @@ impl Http {
                     url: request.url.clone(),
                     headers,
                     body: request.body.clone(),
-                    redirects: request.redirects,
+                    redirects: Redirects::Manual,
                     retries,
                     context: request.context.clone(),
                 })
@@ -551,7 +544,7 @@ impl Http {
         if self.use_crumb {
             self.crumb().await?;
         }
-        let mut request = PostRequest::new(url, context).manual_redirects();
+        let mut request = PostRequest::new(url, context);
         request.body = body;
         let deadline = tokio::time::Instant::now() + self.timeout;
         let response =
@@ -628,7 +621,7 @@ impl Http {
             }
             return PostSubmission::Accepted;
         }
-        let detail = read_error_detail_until(response, Some(deadline)).await;
+        let detail = read_error_detail_and_raw(response, Some(deadline)).await.0;
         if is_gateway_error(code) {
             return PostSubmission::Unconfirmed {
                 reason: http_error_message(code, context, detail.as_deref()),
@@ -1063,13 +1056,6 @@ pub fn join_url(dir: &str, path: &str) -> String {
     url::Url::parse(&base)
         .and_then(|b| b.join(path))
         .map_or_else(|_| format!("{base}{path}"), Into::into)
-}
-
-async fn read_error_detail_until(
-    response: Response,
-    deadline: Option<tokio::time::Instant>,
-) -> Option<String> {
-    read_error_detail_and_raw(response, deadline).await.0
 }
 
 async fn read_error_detail_and_raw(

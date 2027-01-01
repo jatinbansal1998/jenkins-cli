@@ -9,11 +9,12 @@ use std::collections::VecDeque;
 use chrono::Utc;
 use indexmap::IndexMap;
 
-use super::{build_selector, resolve_command_target};
+use super::{build_selector, parse_opt_positive_int, resolve_command_target};
 use crate::cli::args::GlobalArgs;
 use crate::cli::commands::LogsArgs;
 use crate::context::Context;
 use crate::error::{CliError, EXIT_INTERRUPTED, ErrorCode};
+use crate::format::status::is_settled_stage_status;
 use crate::interrupt::CancelSignal;
 use crate::jenkins::client::{HistoryDetail, HistoryWindow, JenkinsClient};
 use crate::jenkins::models::{BuildStatus, ConsoleChunk, LastBuildSummary};
@@ -34,7 +35,7 @@ use filters::{
 };
 use pipeline::{
     PipelineLogIdentity, PipelineLogResolver, PipelineLogSelection, PipelineLogSelector,
-    PipelineLogSource, is_settled_pipeline_status,
+    PipelineLogSource,
 };
 
 pub const DEFAULT_LOG_POLL_MS: u64 = 1_000;
@@ -331,7 +332,11 @@ fn validate_options(ctx: &Context, args: &LogsArgs, jsonl: bool) -> Result<Effec
         Some(c) => c as usize,
     };
     let max_bytes = args.max_bytes.as_deref().map(parse_max_bytes).transpose()?;
-    let max_lines = args.max_lines.map(parse_max_lines).transpose()?;
+    let max_lines = parse_opt_positive_int(
+        args.max_lines,
+        "--max-lines",
+        "Provide a positive integer, for example --max-lines 200.",
+    )?;
     Ok(Effective {
         follow: args.follow.unwrap_or(ctx.stdout_is_tty),
         tail,
@@ -382,16 +387,6 @@ fn parse_max_bytes(raw: &str) -> Result<u64, CliError> {
         return Err(invalid());
     }
     Ok(total)
-}
-
-fn parse_max_lines(value: f64) -> Result<usize, CliError> {
-    if value.fract() != 0.0 || value <= 0.0 || value > 9_007_199_254_740_991.0 {
-        return Err(CliError::usage(
-            "Invalid --max-lines value.",
-            "Provide a positive integer, for example --max-lines 200.",
-        ));
-    }
-    Ok(value as usize)
 }
 
 async fn choose_log_view(
@@ -1030,7 +1025,7 @@ async fn stream_pipeline_source(
     if state.drained {
         return Ok(false);
     }
-    let settled_before_read = is_settled_pipeline_status(state.source.status.as_deref());
+    let settled_before_read = is_settled_stage_status(state.source.status.as_deref());
     let source = LogSource::Node(state.source.console_url.clone().unwrap_or_default());
     // A read that fails later resumes after the output emitted so far.
     let mut resume_offset = state.offset;

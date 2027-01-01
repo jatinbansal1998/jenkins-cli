@@ -15,6 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  cliEnv,
   findJobCachePath,
   integrationCliExecutable,
   jenkinsUrl,
@@ -33,6 +34,7 @@ import {
   jenkinsText,
   post,
   startedBuild,
+  startedBuildAt,
   until,
 } from "./jenkins-rest";
 
@@ -45,19 +47,6 @@ const LINE_TIMESTAMP = /^\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\] /;
 
 function hoursAgo(hours: number): string {
   return new Date(Date.now() - hours * 60 * 60 * 1000).toISOString();
-}
-
-/** Triggers through `path` and waits until the build runs; its URL. */
-async function startedBuildAt(path: string): Promise<string> {
-  const trigger = await post(path);
-  expect(trigger.status).toBe(201);
-  const queueUrl = trigger.headers.get("location")!;
-  return await until(async () => {
-    const item = await jenkinsJson<{ executable?: { url: string } }>(
-      `${queueUrl}api/json`,
-    );
-    return item.executable?.url;
-  });
 }
 
 async function finishedBuild(job: string): Promise<string> {
@@ -112,25 +101,7 @@ async function runPiped(
   const subprocess = Bun.spawn({
     cmd: [integrationCliExecutable, ...args, "--no-banner"],
     cwd: options.cwd,
-    env: {
-      ...process.env,
-      HOME: home,
-      XDG_CACHE_HOME: join(home, ".cache"),
-      XDG_CONFIG_HOME: join(home, ".config"),
-      // As the harness's runCli sets them, so Windows keeps to `home` too.
-      ...(process.platform === "win32"
-        ? {
-            USERPROFILE: home,
-            LOCALAPPDATA: join(home, "AppData", "Local"),
-            APPDATA: join(home, "AppData", "Roaming"),
-          }
-        : {}),
-      JENKINS_URL: jenkinsUrl,
-      JENKINS_USER: process.env.JENKINS_INTEGRATION_USER,
-      JENKINS_API_TOKEN: process.env.JENKINS_INTEGRATION_TOKEN,
-      NO_COLOR: "1",
-      ...options.env,
-    },
+    env: cliEnv(home, options.env),
     stdin: options.stdin === undefined ? "ignore" : new Blob([options.stdin]),
     stdout: "pipe",
     stderr: "pipe",

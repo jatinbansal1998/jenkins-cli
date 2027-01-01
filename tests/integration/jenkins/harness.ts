@@ -32,7 +32,7 @@ export function splitLogLines(text: string): string[] {
   return text.match(/[^\r\n]*(?:\r\n|\n|\r)|[^\r\n]+$/g) ?? [];
 }
 
-function shellEscape(value: string): string {
+export function shellEscape(value: string): string {
   return `'${value.replaceAll("'", `'\\''`)}'`;
 }
 
@@ -213,19 +213,6 @@ export async function invokeCli(
   );
 }
 
-export async function invokeCliAndInterrupt(
-  home: string,
-  args: string[],
-  waitForOutput: string,
-  envOverrides: Record<string, string | undefined> = {},
-): Promise<CliResult> {
-  const cli = startCli(home, args, envOverrides);
-  await cli.waitForOutput(waitForOutput);
-  await Bun.sleep(250);
-  cli.kill("SIGINT");
-  return await cli.finished;
-}
-
 /** A CLI run in the background, for scenarios that act while it runs. */
 export type BackgroundCli = {
   /** Resolves once stdout or stderr contains `text`. */
@@ -353,9 +340,9 @@ export async function invokeCliExecutable(
   );
 }
 
-function cliEnv(
+export function cliEnv(
   home: string,
-  envOverrides: Record<string, string | undefined>,
+  envOverrides: Record<string, string | undefined> = {},
 ): Record<string, string | undefined> {
   return {
     ...process.env,

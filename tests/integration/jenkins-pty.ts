@@ -4,11 +4,11 @@
  * `observeInteractiveCli` stops the CLI after its last step and matches
  * whole lines only, so it can do neither.
  */
-import { join } from "node:path";
 import {
+  cliEnv,
   completedLineEnd,
   integrationCliExecutable,
-  jenkinsUrl,
+  shellEscape,
   stripTerminalCodes,
   type InteractiveStep,
 } from "./jenkins/harness";
@@ -25,21 +25,12 @@ export async function runInteractiveCliToExit(
 ): Promise<{ exitCode: number; output: string }> {
   const command = [
     "stty cols 120 rows 40",
-    `exec ${[integrationCliExecutable, ...args].map(shellQuote).join(" ")}`,
+    `exec ${[integrationCliExecutable, ...args].map(shellEscape).join(" ")}`,
   ].join("; ");
   // `script -e` exits with the CLI's own exit code.
   const subprocess = Bun.spawn({
     cmd: ["script", "-qefc", command, "/dev/null"],
-    env: {
-      ...process.env,
-      HOME: home,
-      XDG_CACHE_HOME: join(home, ".cache"),
-      XDG_CONFIG_HOME: join(home, ".config"),
-      JENKINS_URL: jenkinsUrl,
-      JENKINS_USER: process.env.JENKINS_INTEGRATION_USER,
-      JENKINS_API_TOKEN: process.env.JENKINS_INTEGRATION_TOKEN,
-      NO_COLOR: "1",
-    },
+    env: cliEnv(home),
     stdin: "pipe",
     stdout: "pipe",
     stderr: "pipe",
@@ -88,8 +79,4 @@ function stepEnd(pending: string, step: PtyStep): number | null {
   if (!step.partial) return completedLineEnd(pending, step.text);
   const index = pending.indexOf(step.text);
   return index < 0 ? null : index + step.text.length;
-}
-
-function shellQuote(value: string): string {
-  return `'${value.replaceAll("'", "'\\''")}'`;
 }

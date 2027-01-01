@@ -5,9 +5,12 @@
 //! The normal paths are proven by the real-Jenkins suites; following a
 //! build, by `tests/build_follower.rs`.
 
+mod common;
+
 use std::time::Duration;
 
 use assert_cmd::Command;
+use common::{anon_cli, recorded};
 use tempfile::TempDir;
 use wiremock::matchers::{method, path, path_regex, query_param, query_param_contains};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -22,16 +25,6 @@ fn cli(home: &TempDir, server: &MockServer) -> Command {
         .env("JENKINS_USER", "ci")
         .env("JENKINS_API_TOKEN", "synthetic-token");
     command
-}
-
-/// A response recorded from the disposable controller by
-/// `tests/integration/jenkins-recordings.test.ts`.
-fn recorded(name: &str) -> serde_json::Value {
-    let file = format!(
-        "{}/tests/fixtures/jenkins-recorded/{name}.json",
-        env!("CARGO_MANIFEST_DIR")
-    );
-    serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap()
 }
 
 #[tokio::test]
@@ -409,31 +402,6 @@ async fn a_build_watch_whose_queue_item_is_gone_ignores_a_build_running_before_t
     assert!(output.status.success(), "stdout {stdout}, stderr {stderr}");
     assert!(stdout.contains("#6 SUCCESS"), "{stdout}");
     assert!(!stdout.contains("#5"), "{stdout}");
-}
-
-/// The binary with no credentials and a clean config/cache directory.
-fn anon_cli(home: &TempDir) -> Command {
-    let config = home.path().join("config");
-    std::fs::create_dir_all(&config).unwrap();
-    let now = chrono::Utc::now().to_rfc3339();
-    std::fs::write(
-        config.join("update-state.json"),
-        format!(r#"{{"lastCheckedAt":"{now}","minAllowedFetchedAt":"{now}"}}"#),
-    )
-    .unwrap();
-    let mut command = Command::cargo_bin("jenkins-cli").unwrap();
-    command
-        .env_clear()
-        .env("HOME", home.path())
-        .env("USERPROFILE", home.path())
-        .env("NO_COLOR", "1")
-        .env("JENKINS_CLI_KEYRING_BACKEND", "null")
-        .env("JENKINS_CLI_CONFIG_DIR", config)
-        .env("XDG_CACHE_HOME", home.path().join("cache"));
-    if let Some(root) = std::env::var_os("SystemRoot") {
-        command.env("SystemRoot", root);
-    }
-    command
 }
 
 #[tokio::test]

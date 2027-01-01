@@ -13,7 +13,6 @@ import {
   integrationEnabled,
   integrationRuntimeDir,
   invokeCli,
-  invokeCliAndInterrupt,
   JENKINS_READ_LIMIT,
   jenkinsUrl,
   observeInteractiveCli,
@@ -22,6 +21,7 @@ import {
   runCli,
   runCliExpectFailure,
   splitLogLines,
+  startCli,
   waitForNewBuild,
   withCliHome,
 } from "./jenkins/harness";
@@ -1968,20 +1968,20 @@ describe.skipIf(!integrationEnabled)(
           );
           expect(stillRunning.data.build.building).toBe(true);
 
-          const interrupted = await invokeCliAndInterrupt(
-            home,
-            [
-              "logs",
-              "--build-url",
-              runningBuildUrl,
-              "--tail",
-              "1",
-              "--follow",
-              "--poll",
-              "100ms",
-            ],
-            "HINT: Reading logs",
-          );
+          const bg = startCli(home, [
+            "logs",
+            "--build-url",
+            runningBuildUrl,
+            "--tail",
+            "1",
+            "--follow",
+            "--poll",
+            "100ms",
+          ]);
+          await bg.waitForOutput("HINT: Reading logs");
+          await Bun.sleep(250);
+          bg.kill("SIGINT");
+          const interrupted = await bg.finished;
           expect(interrupted.exitCode).toBe(130);
           expect(interrupted.stderr).toContain(
             "the Jenkins build was not cancelled",

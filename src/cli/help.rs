@@ -1,4 +1,4 @@
-//! `--help`, `help --full` and `help --json` layout matching 1.x goldens.
+//! `--help`, `help --full` and `help --json` layout pinned by `cli-golden`.
 
 use std::any::TypeId;
 

@@ -305,7 +305,10 @@ fn schedule_background_refresh(
     cache_dir: &Path,
 ) -> Result<bool, CliError> {
     let lock_path = refresh_lock_path(cache_dir, &env.jenkins_url);
-    if fs::create_dir_all(cache_dir).is_err() || !acquire_refresh_lock(&lock_path) {
+    // Create-exclusive, so only one command starts a worker; a stale marker is replaced.
+    if fs::create_dir_all(cache_dir).is_err()
+        || !acquire_refresh_marker(&lock_path, REFRESH_LOCK_TTL_MS)
+    {
         return Ok(false);
     }
     let spawned = client.resolve_api_token().and_then(|token| {
@@ -334,12 +337,6 @@ fn schedule_background_refresh(
         return Ok(false);
     }
     Ok(true)
-}
-
-/// Create-exclusive, so only one command starts a worker. A marker older
-/// than ten minutes is from a worker that died and is replaced.
-fn acquire_refresh_lock(lock_path: &Path) -> bool {
-    acquire_refresh_marker(lock_path, REFRESH_LOCK_TTL_MS)
 }
 
 pub fn clear_refresh_lock(cache_dir: &Path, jenkins_url: &str) {

@@ -143,7 +143,7 @@ pub async fn resolve_job_target(
 }
 
 /// Like [`resolve_job_target`], without repo-aware git inference (for
-/// commands like `config` and `create` where guessing a job is inappropriate).
+/// commands like `job config` and `job create` where guessing a job is inappropriate).
 pub async fn resolve_job_target_explicit(
     session: &Session,
     job: Option<&str>,
@@ -155,16 +155,12 @@ pub async fn resolve_job_target_explicit(
     Ok(targets.remove(0))
 }
 
-/// As `resolve_job_target`; `multiple` lets the picker return several jobs,
-/// in the order picked (multi-job status does not use git inference).
+/// Multi-select interactive job resolution for `status` (does not use git inference).
 pub async fn resolve_job_targets(
     session: &Session,
-    job: Option<&str>,
-    job_url: Option<&str>,
-    non_interactive: bool,
-    multiple: bool,
+    job_query: &str,
 ) -> Result<Vec<JobTarget>, CliError> {
-    resolve_job_targets_inner(session, job, job_url, non_interactive, multiple, !multiple).await
+    resolve_job_targets_inner(session, Some(job_query), None, false, true, false).await
 }
 
 pub async fn load_jobs_non_empty(session: &Session) -> Result<(Vec<JenkinsJob>, bool), CliError> {
