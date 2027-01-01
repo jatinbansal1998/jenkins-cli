@@ -4,11 +4,6 @@ name: Release build
 # publishes come from the same steps main already built and cached.
 on:
   workflow_call:
-    inputs:
-      macos_runner:
-        description: Runner label for the macOS release build
-        type: string
-        default: macos-latest
 
 permissions:
   contents: read
@@ -54,7 +49,7 @@ jobs:
             label: jenkins-cli-windows-x64.exe
             cache-key: x86_64-pc-windows-msvc
             builds: x86_64-pc-windows-msvc:x86_64-pc-windows-msvc:jenkins-cli-windows-x64.exe
-    runs-on: ${{ matrix.os == 'macos-latest' && inputs.macos_runner || matrix.os }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -167,11 +167,6 @@ gh release view "v${NEXT}"
 gh api repos/{owner}/{repo}/releases/latest -q '.tag_name, .prerelease'
 ```
 
-When GitHub has no macOS machine, the workflow builds and validates the macOS
-files on Avrea after 15 minutes and publishes, but the run still ends as failed.
-That is expected if the only unsuccessful jobs are macOS ones GitHub cancelled
-without a machine; confirm the release has both `jenkins-cli-darwin-*` files.
-
 If the workflow failed before publication (for example, a partial upload left a
 draft with mismatched asset digests), delete the unpublished draft release with
 `gh release delete "v${NEXT}" --yes` before rerunning; once published on an

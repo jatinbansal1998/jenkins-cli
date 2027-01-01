@@ -6,10 +6,6 @@ on:
 permissions:
   contents: read
 
-# The MACOS_RUNNER repository variable moves a pull request's macOS jobs to
-# another provider's runner label, for when GitHub has no macOS machines. Those
-# minutes are paid, so runs on main always use GitHub.
-#
 # GitHub Free caps an account at 5 concurrent macOS jobs (and GitHub-hosted
 # macOS arm64 runners frequently cancel after ~15 minutes in the queue), so
 # macOS runs at most 2 parallel jobs per workflow instead of fanning out across
@@ -286,7 +282,7 @@ jobs:
     name: macOS (1/2)
     needs: changes
     if: needs.changes.outputs.code == 'true' || needs.changes.outputs.rust == 'true' || needs.changes.outputs.harness == 'true'
-    runs-on: ${{ github.event_name == 'pull_request' && vars.MACOS_RUNNER || 'macos-latest' }}
+    runs-on: macos-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -405,7 +401,7 @@ jobs:
     name: macOS (2/2)
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    runs-on: ${{ github.event_name == 'pull_request' && vars.MACOS_RUNNER || 'macos-latest' }}
+    runs-on: macos-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
