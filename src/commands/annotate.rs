@@ -1,8 +1,6 @@
 //! `annotate`: pin a build (`--keep`/`--no-keep`) and set its display name
 //! (`--name`) or description (`--description`).
 
-use serde::Serialize;
-
 use super::{open_session_for_target, read_path_or_stdin, resolve_command_target};
 use crate::cli::args::GlobalArgs;
 use crate::cli::commands::AnnotateArgs;
@@ -13,19 +11,6 @@ use crate::jenkins::models::BuildAnnotations;
 use crate::output::{emit_json_success, print_line, print_ok};
 use crate::session::{OutputMode, Session};
 use crate::targets::{ResolvedTarget, TargetPolicy, resolve_build_selector};
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct AnnotateReceipt {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    build_number: Option<i64>,
-    build_url: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    display_name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    description: Option<String>,
-    keep_log: bool,
-}
 
 pub async fn run(ctx: &Context, global: &GlobalArgs, args: &AnnotateArgs) -> Result<(), CliError> {
     let target_args = resolve_command_target(
@@ -85,16 +70,7 @@ pub async fn run(ctx: &Context, global: &GlobalArgs, args: &AnnotateArgs) -> Res
 
     let updated = session.client.get_build_annotations(&build_url).await?;
     if session.mode == OutputMode::Json {
-        emit_json_success(
-            "annotate",
-            &AnnotateReceipt {
-                build_number: updated.build_number,
-                build_url: updated.build_url,
-                display_name: updated.display_name,
-                description: updated.description,
-                keep_log: updated.keep_log,
-            },
-        );
+        emit_json_success("annotate", &updated);
     } else {
         print_annotations(&label, &updated);
     }

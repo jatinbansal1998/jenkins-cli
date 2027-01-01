@@ -85,14 +85,7 @@ pub fn pick_jobs(
         };
         let check = |values: &[String]| -> Option<String> {
             if values.is_empty() {
-                return Some(
-                    if multiple {
-                        "Select at least one job to continue."
-                    } else {
-                        "Select a job to continue."
-                    }
-                    .to_string(),
-                );
+                return Some("Select a job to continue.".to_string());
             }
             (!values.iter().all(|url| find_job(jobs, url).is_some()))
                 .then(|| "Selected job is no longer available.".to_string())

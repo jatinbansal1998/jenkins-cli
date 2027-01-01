@@ -69,18 +69,8 @@ impl Session {
     /// `command` is the dispatch name (`wait`, `auth status`); `wait` keeps
     /// `--timeout` as its overall deadline rather than the request timeout.
     /// `jsonl` is `logs --jsonl`, the one command-level structured flag.
-    pub fn open(
-        ctx: &Context,
-        global: &GlobalArgs,
-        command: &str,
-        jsonl: bool,
-    ) -> Result<Session, CliError> {
-        Self::open_with_target(ctx, global, command, jsonl, None)
-    }
-
-    /// Like [`Session::open`], also accepting a direct `--build-url`,
-    /// `--job-url`, or `--queue-url` so read-only commands can infer the
-    /// controller base URL anonymously when no controller is configured.
+    /// `target_url` carries a direct Jenkins URL so read-only commands can
+    /// infer the controller base URL anonymously when none is configured.
     pub fn open_with_target(
         ctx: &Context,
         global: &GlobalArgs,

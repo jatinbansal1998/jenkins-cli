@@ -933,13 +933,17 @@ pub struct RestartInfo {
     pub restartable_stages: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BuildAnnotations {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub build_number: Option<i64>,
     pub build_url: String,
-    pub keep_log: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    pub keep_log: bool,
 }
 
 #[cfg(test)]

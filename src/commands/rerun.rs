@@ -7,8 +7,8 @@ use serde::Serialize;
 use super::build::{finish_watch, follow_triggered_build_logs, watch_triggered};
 use super::input::{JsonInputAction, json_input_action};
 use super::trigger::{Triggered, print_started, trigger};
-use super::{ActiveBuild, build_selector, build_target_selector};
-use crate::cli::commands::{BuildArgs, BuildTargetArgs};
+use super::{ActiveBuild, build_selector};
+use crate::cli::commands::BuildArgs;
 use crate::config::resolve::assert_protected_mutation_allowed;
 use crate::context::Context;
 use crate::error::{CliError, ErrorCode};
@@ -134,9 +134,12 @@ pub async fn run_build_rerun(
 }
 
 /// Interactive menu "Rerun last failed".
-pub async fn run_with(session: &Session, args: &BuildTargetArgs) -> Result<(), CliError> {
-    let selector = build_target_selector(args)?;
+pub async fn run_with(session: &Session, job_url: &str) -> Result<(), CliError> {
     assert_protected_mutation_allowed(&session.env)?;
+    let selector = SelectorArgs {
+        job_url: Some(job_url.to_string()),
+        ..SelectorArgs::default()
+    };
     let (rerun, job_label, job_url, source) = execute_rerun(session, &selector).await?;
     print_rerun_result(&job_label, &job_url, source, &rerun);
     Ok(())

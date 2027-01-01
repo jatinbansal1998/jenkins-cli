@@ -30,14 +30,13 @@ use std::cell::Cell;
 use std::time::{Duration, Instant};
 
 use crate::cli::args::{GlobalArgs, JobArgs};
-use crate::cli::commands::BuildTargetArgs;
 use crate::context::Context;
 use crate::error::{CliError, ErrorCode};
 use crate::flows::{ActionEffect, MenuAction};
 use crate::jenkins::models::{BuildPermalink, TriggerBuildResult};
 use crate::session::Session;
 use crate::targets::{
-    RawTargetArgs, ResolvedTarget, ResolvedTargetArgs, SelectorArgs, TargetPolicy, UrlFlag,
+    RawTargetArgs, ResolvedTarget, ResolvedTargetArgs, SelectorArgs, TargetPolicy,
     resolve_job_target, resolve_target_args,
 };
 use crate::watch::started_triggered_build;
@@ -121,27 +120,7 @@ pub fn open_session(
     global: &GlobalArgs,
     command: &str,
 ) -> Result<Session, CliError> {
-    Session::open(ctx, global, command, false)
-}
-
-/// First non-empty target URL flag, for inferring a controller base URL when
-/// none is configured.
-pub fn first_target_url(candidates: &[(UrlFlag, Option<&str>)]) -> Option<(UrlFlag, String)> {
-    candidates.iter().find_map(|&(flag, raw)| {
-        let trimmed = raw?.trim();
-        (!trimmed.is_empty()).then(|| (flag, trimmed.to_string()))
-    })
-}
-
-/// The session for a command that accepts direct `--build-url`, `--job-url`,
-/// or `--queue-url` selectors.
-pub fn open_session_with_target(
-    ctx: &Context,
-    global: &GlobalArgs,
-    command: &str,
-    candidates: &[(UrlFlag, Option<&str>)],
-) -> Result<Session, CliError> {
-    Session::open_with_target(ctx, global, command, false, first_target_url(candidates))
+    Session::open_with_target(ctx, global, command, false, None)
 }
 
 /// The session for a command whose target arguments were resolved by
@@ -200,16 +179,6 @@ pub fn build_selector(
     resolve_command_target(job, build, build_url, queue_url, policy)?.into_selector(build)
 }
 
-pub fn build_target_selector(args: &BuildTargetArgs) -> Result<SelectorArgs, CliError> {
-    build_selector(
-        &args.job,
-        args.build.build.as_deref(),
-        args.build_url.build_url.as_deref(),
-        None,
-        TargetPolicy::BuildOrJob,
-    )
-}
-
 /// Resolves a `ResolvedTarget` to a completed build URL, label and optional number.
 pub async fn resolve_completed_build(
     session: &Session,
@@ -253,7 +222,6 @@ pub async fn resolve_completed_build(
 }
 
 /// Shared menu action dispatch for the `list` and `status` job menus.
-#[allow(clippy::too_many_arguments)]
 pub async fn dispatch_job_menu_action(
     ctx: &Context,
     session: &Session,
@@ -261,7 +229,6 @@ pub async fn dispatch_job_menu_action(
     job_url: &str,
     job_label: &str,
     shown_build_url: Option<&str>,
-    interval: Option<&str>,
     exit_code: &Cell<u8>,
 ) -> Result<ActionEffect, CliError> {
     let flag = [format!("--job-url={job_url}")];
@@ -276,7 +243,7 @@ pub async fn dispatch_job_menu_action(
             history::run_with(ctx, session, &command_args(&flag)).await?;
         }
         MenuAction::Watch => {
-            let waited = watch_from_menu(ctx, session, flag[0].clone(), interval).await?;
+            let waited = watch_from_menu(ctx, session, flag[0].clone()).await?;
             if waited.cancelled {
                 return Ok(ActionEffect::WatchCancelled);
             }
@@ -294,7 +261,7 @@ pub async fn dispatch_job_menu_action(
             run_pending_inputs_menu(ctx, session, opened_from).await?;
         }
         MenuAction::Cancel => cancel::run_with(ctx, session, &command_args(&flag)).await?,
-        MenuAction::Rerun => rerun::run_with(session, &command_args(&flag)).await?,
+        MenuAction::Rerun => rerun::run_with(session, job_url).await?,
         MenuAction::RerunLast => rerun::run_rerun_last(session, job_url).await?,
         MenuAction::Search | MenuAction::Exit | MenuAction::Done => {
             return Ok(ActionEffect::Error);

@@ -105,10 +105,9 @@ async fn run_menu(
         job_display_name,
         async |action, job: &JenkinsJob| {
             let label = job_display_label(job);
-            let res = dispatch_job_menu_action(
-                ctx, session, action, &job.url, &label, None, None, &exit_code,
-            )
-            .await;
+            let res =
+                dispatch_job_menu_action(ctx, session, action, &job.url, &label, None, &exit_code)
+                    .await;
             menu_action_result(ctx, res)
         },
     )

@@ -175,14 +175,13 @@ pub async fn watch_from_menu(
     ctx: &Context,
     session: &Session,
     target_flag: String,
-    interval: Option<&str>,
 ) -> Result<WaitResult, CliError> {
     let args: WaitArgs = command_args(&[target_flag]);
     run_wait(
         ctx,
         session,
         &selector(&args)?,
-        interval,
+        None,
         None,
         false,
         false,

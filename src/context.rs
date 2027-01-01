@@ -24,7 +24,7 @@ pub struct Context {
     /// `None` off a terminal.
     pub terminal_columns: Option<usize>,
     /// One-shot cache for the config read during startup (`debug_default`) so
-    /// `Session::open` does not re-read and re-parse `jenkins-cli-config.json`.
+    /// `Session::open_with_target` does not re-read and re-parse `jenkins-cli-config.json`.
     cached_config: Mutex<Option<Option<LoadedConfig>>>,
 }
 
