@@ -464,14 +464,6 @@ pub fn split_log_slices(text: &str) -> Vec<&str> {
     iter_log_lines(text).collect()
 }
 
-#[cfg(test)]
-pub fn split_log_lines(text: &str) -> Vec<String> {
-    split_log_slices(text)
-        .into_iter()
-        .map(str::to_string)
-        .collect()
-}
-
 pub fn strip_line_ending(line: &str) -> &str {
     line.strip_suffix("\r\n")
         .or_else(|| line.strip_suffix('\n'))
@@ -552,10 +544,10 @@ mod tests {
     #[test]
     fn lines_split_on_every_break_kind() {
         assert_eq!(
-            split_log_lines("a\r\nb\nc\rd"),
+            split_log_slices("a\r\nb\nc\rd"),
             vec!["a\r\n", "b\n", "c\r", "d"]
         );
-        assert_eq!(split_log_lines(""), Vec::<String>::new());
+        assert_eq!(split_log_slices(""), Vec::<&str>::new());
     }
 
     #[test]

@@ -441,11 +441,7 @@ pub async fn run_build_pre_flow(
                     &context.removable_branches,
                     context.git_branch.as_deref(),
                 );
-                match prompts::branch_picker(
-                    "Branch name (press Esc for build mode)",
-                    options,
-                    Some("e.g. main"),
-                )? {
+                match prompts::branch_picker("Branch name (press Esc for build mode)", options)? {
                     None => Step::Go(BranchMode),
                     Some(v)
                         if v == BRANCH_REMOVE_VALUE && !context.removable_branches.is_empty() =>

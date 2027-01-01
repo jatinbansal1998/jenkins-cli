@@ -67,10 +67,6 @@ pub struct GlobalArgs {
 }
 
 impl GlobalArgs {
-    pub fn debug(&self) -> Option<bool> {
-        self.debug
-    }
-
     pub fn confirm_protected(&self) -> bool {
         self.confirm_protected == Some(true)
     }

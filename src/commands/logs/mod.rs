@@ -14,6 +14,7 @@ use crate::cli::args::GlobalArgs;
 use crate::cli::commands::LogsArgs;
 use crate::context::Context;
 use crate::error::{CliError, EXIT_INTERRUPTED, ErrorCode};
+use crate::format::status::is_settled_stage_status;
 use crate::interrupt::CancelSignal;
 use crate::jenkins::client::{HistoryDetail, HistoryWindow, JenkinsClient};
 use crate::jenkins::models::{BuildStatus, ConsoleChunk, LastBuildSummary};
@@ -34,7 +35,7 @@ use filters::{
 };
 use pipeline::{
     PipelineLogIdentity, PipelineLogResolver, PipelineLogSelection, PipelineLogSelector,
-    PipelineLogSource, is_settled_pipeline_status,
+    PipelineLogSource,
 };
 
 pub const DEFAULT_LOG_POLL_MS: u64 = 1_000;
@@ -1030,7 +1031,7 @@ async fn stream_pipeline_source(
     if state.drained {
         return Ok(false);
     }
-    let settled_before_read = is_settled_pipeline_status(state.source.status.as_deref());
+    let settled_before_read = is_settled_stage_status(state.source.status.as_deref());
     let source = LogSource::Node(state.source.console_url.clone().unwrap_or_default());
     // A read that fails later resumes after the output emitted so far.
     let mut resume_offset = state.offset;

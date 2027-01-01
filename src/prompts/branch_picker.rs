@@ -67,7 +67,7 @@ impl BranchPickerState {
         }
     }
 
-    fn render(&self, message: &str, placeholder: Option<&str>, rows: usize) -> String {
+    fn render(&self, message: &str, rows: usize) -> String {
         let symbol = self.phase.symbol();
         let gray_bar = style(S_BAR).black().bright();
         let title = format!("{gray_bar}\n{symbol}  {message}");
@@ -122,7 +122,7 @@ impl BranchPickerState {
         let input_row = format!(
             "{bar}  {radio} {} {}",
             style("Custom branch:").dim(),
-            self.input_text(placeholder)
+            self.input_text()
         );
         let mut lines = vec![title];
         push_windowed_rows(
@@ -140,16 +140,9 @@ impl BranchPickerState {
         format!("{}\n", lines.join("\n"))
     }
 
-    fn input_text(&self, placeholder: Option<&str>) -> String {
+    fn input_text(&self) -> String {
         if self.input.chars.is_empty() {
-            return match placeholder.filter(|t| !t.is_empty()) {
-                Some(text) => {
-                    let mut chars = text.chars();
-                    let first = chars.next().map(String::from).unwrap_or_default();
-                    format!("{}{}", style(first).reverse(), style(chars.as_str()).dim())
-                }
-                None => format!("{}", style(" ").reverse()),
-            };
+            return format!("{}{}", style("e").reverse(), style(".g. main").dim());
         }
         self.input
             .render_with_cursor(&format!("{}", style(" ").reverse()))
@@ -159,13 +152,12 @@ impl BranchPickerState {
 pub fn branch_picker(
     message: &str,
     options: Vec<PromptOption>,
-    placeholder: Option<&str>,
 ) -> Result<Option<String>, CliError> {
     cancelled_or((|| {
         let mut state = BranchPickerState::new(options);
         let mut screen = Screen::open()?;
         loop {
-            screen.draw(&state.render(message, placeholder, screen.size().0))?;
+            screen.draw(&state.render(message, screen.size().0))?;
             match state.phase {
                 Phase::Submit => return Ok(Some(state.value())),
                 Phase::Cancel => return Ok(None),

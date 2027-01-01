@@ -621,7 +621,7 @@ impl Http {
             }
             return PostSubmission::Accepted;
         }
-        let detail = read_error_detail_until(response, Some(deadline)).await;
+        let detail = read_error_detail_and_raw(response, Some(deadline)).await.0;
         if is_gateway_error(code) {
             return PostSubmission::Unconfirmed {
                 reason: http_error_message(code, context, detail.as_deref()),
@@ -1056,13 +1056,6 @@ pub fn join_url(dir: &str, path: &str) -> String {
     url::Url::parse(&base)
         .and_then(|b| b.join(path))
         .map_or_else(|_| format!("{base}{path}"), Into::into)
-}
-
-async fn read_error_detail_until(
-    response: Response,
-    deadline: Option<tokio::time::Instant>,
-) -> Option<String> {
-    read_error_detail_and_raw(response, deadline).await.0
 }
 
 async fn read_error_detail_and_raw(

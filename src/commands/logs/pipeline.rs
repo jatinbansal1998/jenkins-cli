@@ -303,10 +303,6 @@ async fn read_source(
     Ok(None)
 }
 
-pub fn is_settled_pipeline_status(status: Option<&str>) -> bool {
-    is_settled_stage_status(status)
-}
-
 fn all_nodes_settled(nodes: &[ApiPipelineNode]) -> bool {
     nodes.iter().all(|n| {
         is_settled_stage_status(n.status.as_deref())
@@ -513,11 +509,6 @@ fn find_nearest_parent(
         .or_else(|| by_id.get(&node.stage_id).copied())
 }
 
-#[cfg(test)]
-fn is_descendant_of(node: &GraphNode, ancestor: &GraphNode, graph: &[GraphNode]) -> bool {
-    is_descendant_of_indexed(node, ancestor, graph, &index_by_id(graph))
-}
-
 fn is_descendant_of_indexed(
     node: &GraphNode,
     ancestor: &GraphNode,
@@ -646,7 +637,11 @@ mod tests {
             build_display_path(&graph[2], &graph, &by_id),
             "Build / N5 / N6"
         );
-        assert!(is_descendant_of(&graph[2], &graph[1], &graph));
-        assert!(!is_descendant_of(&graph[1], &graph[2], &graph));
+        assert!(is_descendant_of_indexed(
+            &graph[2], &graph[1], &graph, &by_id
+        ));
+        assert!(!is_descendant_of_indexed(
+            &graph[1], &graph[2], &graph, &by_id
+        ));
     }
 }
