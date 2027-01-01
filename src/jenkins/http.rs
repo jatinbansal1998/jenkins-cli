@@ -76,7 +76,6 @@ pub struct PostRequest {
     pub context: String,
     pub body: Option<String>,
     pub content_type: Option<String>,
-    pub redirects: Redirects,
 }
 
 impl PostRequest {
@@ -86,7 +85,6 @@ impl PostRequest {
             context: context.into(),
             body: None,
             content_type: None,
-            redirects: Redirects::Follow,
         }
     }
 
@@ -97,11 +95,6 @@ impl PostRequest {
 
     pub fn content_type(mut self, ct: impl Into<String>) -> Self {
         self.content_type = Some(ct.into());
-        self
-    }
-
-    pub fn manual_redirects(mut self) -> Self {
-        self.redirects = Redirects::Manual;
         self
     }
 }
@@ -525,7 +518,7 @@ impl Http {
                     url: request.url.clone(),
                     headers,
                     body: request.body.clone(),
-                    redirects: request.redirects,
+                    redirects: Redirects::Manual,
                     retries,
                     context: request.context.clone(),
                 })
@@ -551,7 +544,7 @@ impl Http {
         if self.use_crumb {
             self.crumb().await?;
         }
-        let mut request = PostRequest::new(url, context).manual_redirects();
+        let mut request = PostRequest::new(url, context);
         request.body = body;
         let deadline = tokio::time::Instant::now() + self.timeout;
         let response =
